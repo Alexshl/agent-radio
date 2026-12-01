@@ -42,6 +42,8 @@ struct RadioInfo: Decodable {
         let musicGainDb: Double
         let voiceGainDb: Double
         let listenUrl: String
+        /// nil until the server knows the music switch; the toggle stays hidden then
+        let musicOn: Bool?
     }
     struct Preset: Decodable, Identifiable { let id, name, description, url: String }
     struct Playlist: Decodable, Identifiable { let id, name: String; let count: Int }
@@ -129,6 +131,11 @@ struct Api {
     func folders() async throws -> FoldersInfo { try await get("app/library/folders") }
 
     func setSource(_ s: Source) async throws { _ = try await request("PUT", "app/station/source", body: s) }
+
+    func setMusic(_ on: Bool) async throws {
+        struct B: Encodable { let musicOn: Bool }
+        _ = try await request("PATCH", "app/settings", body: B(musicOn: on))
+    }
 
     func setLevels(music: Double? = nil, voice: Double? = nil) async throws {
         struct B: Encodable { let musicGainDb: Double?; let voiceGainDb: Double? }
