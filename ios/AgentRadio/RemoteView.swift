@@ -166,6 +166,10 @@ private struct NowSection: View {
                 Toggle(isOn: Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })) {
                     Label { Text(verbatim: "Музика") } icon: { Image(systemName: "music.note") }
                 }
+                if store.musicOn ?? on, store.radio?.station.source == .silence {
+                    Text(verbatim: "Оберіть, що грати, у розділі «Під голосом» нижче")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             HStack(spacing: 16) {
                 Button { radio.toggle() } label: {
