@@ -73,6 +73,8 @@ export const stations = sqliteTable('stations', {
   voiceGainDb: real('voice_gain_db').notNull().default(0),
   trackGainDb: real('track_gain_db').notNull().default(0),
   chime: integer('chime', { mode: 'boolean' }).notNull().default(true),
+  // music switch: off = only voice is on air (the engine gets silence, the stored source stays)
+  musicOn: integer('music_on', { mode: 'boolean' }).notNull().default(true),
   // learn mode: JSON {playlistId, order, bag: [track ids still to play], cursor} (the shuffle bag survives restarts) and the every-N counter
   learnBag: text('learn_bag'),
   learnCounter: integer('learn_counter').notNull().default(0),

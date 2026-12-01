@@ -85,6 +85,13 @@
       "when": 1795444061522,
       "tag": "0011_message_translation",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796154629374,
+      "tag": "0012_music_switch",
+      "breakpoints": true
     }
   ]
 }

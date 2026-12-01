@@ -55,6 +55,7 @@ export interface Radio {
     voiceGainDb: number
     trackGainDb: number
     chime: boolean
+    musicOn: boolean
     listenUrl: string
     m3uUrl: string
     webStreamPath: string

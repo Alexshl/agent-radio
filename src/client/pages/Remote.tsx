@@ -11,7 +11,6 @@ import {
   RotateCcw,
   SkipBack,
   SkipForward,
-  VolumeX,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useState } from 'react'
@@ -26,9 +25,9 @@ import { Shell } from '../layouts/Shell'
 import { fmtTime } from '../lib/format'
 import { LAG_SHOW_S } from '../lib/player-controller'
 import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
-import { LevelSlider, useSetSource } from './Radio'
+import { LevelSlider, MusicSwitch, useSetSource } from './Radio'
 
-type Tab = 'silence' | 'playlists' | 'folders' | 'stations'
+type Tab = 'playlists' | 'folders' | 'stations'
 
 interface FolderNode {
   path: string
@@ -49,8 +48,7 @@ interface Item {
 const ICON = { size: 20, 'aria-hidden': true } as const
 
 export function tabOf(src: Source): Tab {
-  if (src.type === 'silence') return 'silence'
-  if (src.type === 'userplaylist') return 'playlists'
+  if (src.type === 'userplaylist' || src.type === 'silence') return 'playlists'
   if (src.type === 'playlist') return 'folders'
   return 'stations'
 }
@@ -284,17 +282,6 @@ function SourceSection({ r }: { r: Radio }) {
   })
 
   const items: Item[] = (() => {
-    if (tab === 'silence')
-      return [
-        {
-          id: 'silence',
-          name: S.radio.silenceName,
-          meta: S.remote.silenceMeta,
-          active: src.type === 'silence',
-          source: { type: 'silence' },
-          icon: <VolumeX {...ICON} />,
-        },
-      ]
     if (tab === 'playlists')
       return r.playlists.map((p) => ({
         id: p.id,
@@ -351,7 +338,7 @@ function SourceSection({ r }: { r: Radio }) {
     ]
   })()
 
-  const empty = { silence: '', playlists: S.remote.noPlaylists, folders: S.remote.noFolders, stations: S.remote.noStations }[tab]
+  const empty = { playlists: S.remote.noPlaylists, folders: S.remote.noFolders, stations: S.remote.noStations }[tab]
 
   const pick = (it: Item) => {
     if (it.active || setSource.isPending) return
@@ -374,7 +361,6 @@ function SourceSection({ r }: { r: Radio }) {
           label={S.remote.tabsLabel}
           onChange={setTab}
           options={[
-            { id: 'silence', label: S.remote.tabs.silence },
             { id: 'playlists', label: S.remote.tabs.playlists },
             { id: 'folders', label: S.remote.tabs.folders },
             { id: 'stations', label: S.remote.tabs.stations },
@@ -456,6 +442,11 @@ export function Remote() {
             </Link>
           </header>
           <div className="rc-col-left">
+            <section className="card">
+              <div className="card-b">
+                <MusicSwitch r={r} />
+              </div>
+            </section>
             <NowCard r={r} live={live.data} />
             <LearnQuick r={r} />
             <ReplaySection r={r} />

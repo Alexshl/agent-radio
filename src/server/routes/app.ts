@@ -20,7 +20,7 @@ import { nowIso, randomToken } from '../lib/ids'
 import { serveFile } from '../lib/serve-file'
 import { getSetting } from '../lib/settings'
 import { createPlaylist, deletePlaylist, getPlaylist, listPlaylists, playlistBody, updatePlaylist } from '../playlists'
-import { applyLearnMode, learnAvailable, learnView, setSkip } from '../learn/plays'
+import { applyLearnMode, closeOpenPlays, learnAvailable, learnView, setSkip } from '../learn/plays'
 import { learnArchive, learnNow, learnSong } from '../learn/view'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
@@ -39,6 +39,7 @@ import {
   parseSource,
   sourceSchema,
   stationOfUser,
+  setStationMusic,
   withStationLock,
 } from '../stations'
 
@@ -58,6 +59,7 @@ const settingsBody = z.object({
   speakSession: z.boolean().optional(),
   translateMessages: z.boolean().optional(),
   chime: z.boolean().optional(),
+  musicOn: z.boolean().optional(),
   duckDb: z.number().min(0).max(40).optional(),
   ...levelsSchema.shape,
   speechRate: z.number().min(RATE_RANGE.min).max(RATE_RANGE.max).optional(),
@@ -171,6 +173,7 @@ export function appRoutes(deps: FullDeps) {
         duckDb: st.duckDb,
         ...levelFields(st),
         chime: st.chime,
+        musicOn: st.musicOn,
         ...listenLinks(config, st),
       },
       settings: {
@@ -280,6 +283,15 @@ export function appRoutes(deps: FullDeps) {
         .where(eq(users.id, user.id))
         .run()
     const stSet: Partial<typeof stations.$inferInsert> = {}
+    if (b.musicOn !== undefined && b.musicOn !== st.musicOn) {
+      try {
+        await setStationMusic(db, config, engine, st, b.musicOn)
+      } catch (e) {
+        console.error('set music failed:', e instanceof Error ? e.message : e)
+        throw new HttpError(503, 'engine_unavailable', 'Engine did not accept the change')
+      }
+      if (!b.musicOn) closeOpenPlays(db, st.id)
+    }
     if (b.chime !== undefined) stSet.chime = b.chime
     if (b.duckDb !== undefined) {
       try {

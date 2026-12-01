@@ -114,6 +114,8 @@ export function stationById(db: Db, id: string): StationRow | undefined {
 
 // What the engine plays for a station; writes the .m3u for playlist sources (folder and own playlists are always the "queue" type).
 export function engineSpec(db: Db, config: Config, st: StationRow): EngineSourceSpec {
+  // music switched off: only the voice is on air, the stored source is kept for when it is switched on again
+  if (!st.musicOn) return { type: 'silence' }
   const src = parseSource(st.source)
   // the engine has no internet access: it pulls the stream through the app's relay listener (SSRF-safe fetch)
   if (src.type === 'relay') return { type: 'relay', url: relayUrlFor(config, src.url) }
@@ -166,6 +168,22 @@ export function setStationSource(db: Db, config: Config, engine: EngineApi, st: 
     await engine.add(st.id, fresh.duckDb, levelsOf(fresh))
     await engine.setSource(st.id, spec)
     db.update(stations).set({ source: next.source, updatedAt: nowIso() }).where(eq(stations.id, st.id)).run()
+    emitLive(st.userId, 'station', 'live', 'learn')
+    return next
+  })
+}
+
+// Switches the music on or off: re-applies the stored source (or silence) to the engine, then stores the flag. Throws when the engine refuses.
+export function setStationMusic(db: Db, config: Config, engine: EngineApi, st: StationRow, on: boolean) {
+  return withStationLock(st.id, async () => {
+    const fresh = stationById(db, st.id) ?? st
+    const next = { ...fresh, musicOn: on }
+    const spec = engineSpec(db, config, next)
+    await engine.add(st.id, fresh.duckDb, levelsOf(fresh))
+    await engine.setSource(st.id, spec)
+    // songs queued by learn mode must not play after the switch-off
+    if (!on) await engine.flushMusic(st.id).catch(() => {})
+    db.update(stations).set({ musicOn: on, updatedAt: nowIso() }).where(eq(stations.id, st.id)).run()
     emitLive(st.userId, 'station', 'live', 'learn')
     return next
   })

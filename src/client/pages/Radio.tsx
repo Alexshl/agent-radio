@@ -24,7 +24,7 @@ interface FolderNode {
   depth: number
   count: number
 }
-type Tab = 'stations' | 'playlists' | 'url' | 'silence'
+type Tab = 'stations' | 'playlists' | 'url'
 const WHEN = { today: S.common.today, yesterday: S.common.yesterday, never: S.common.never }
 
 const PROVIDER_NAME: Record<string, string> = { azure: 'Azure', piper: S.radio.piperLocal, openai: 'OpenAI', gemini: 'Gemini' }
@@ -107,7 +107,7 @@ function FolderSource({ src, setSource }: { src: Source; setSource: ReturnType<t
 
 function initialTab(r: Radio): Tab {
   const src = r.station.source
-  if (src.type === 'silence') return 'silence'
+  if (src.type === 'silence') return 'stations'
   if (src.type === 'userplaylist' || src.type === 'playlist') return 'playlists'
   return r.presets.some((p) => p.url === src.url) ? 'stations' : 'url'
 }
@@ -125,6 +125,35 @@ export function useSetSource() {
     },
     onError: fail,
   })
+}
+
+// The "Music" switch: off = only the voice is on air; on = the chosen source plays again. Shared by the radio page and the remote.
+export function MusicSwitch({ r }: { r: Radio }) {
+  const qc = useQueryClient()
+  const fail = useErrorToast()
+  const save = useMutation({
+    mutationFn: (musicOn: boolean) => patch('/app/settings', { musicOn }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['radio'] })
+      qc.invalidateQueries({ queryKey: ['live'] })
+    },
+    onError: fail,
+  })
+  const on = r.station.musicOn
+  return (
+    <div>
+      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+        <Music size={20} aria-hidden="true" style={{ flex: 'none', color: 'var(--brand-primary)' }} />
+        <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.musicSwitch}</div>
+        <Switch on={on} disabled={save.isPending} label={S.remote.musicSwitch} onChange={(v) => save.mutate(v)} />
+      </div>
+      {on && r.station.source.type === 'silence' && (
+        <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
+          {S.remote.musicPickSource}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function LiveBadge({ live, listening }: { live?: Live; listening: boolean }) {
@@ -165,12 +194,7 @@ function SourceCard({ r }: { r: Radio }) {
     { id: 'stations', label: S.radio.sourceTabs.stations },
     { id: 'playlists', label: S.radio.sourceTabs.playlists },
     ...(r.allowOwnUrls ? [{ id: 'url' as Tab, label: S.radio.sourceTabs.url }] : []),
-    { id: 'silence', label: S.radio.sourceTabs.silence },
   ]
-  const pick = (id: Tab) => {
-    setTab(id)
-    if (id === 'silence' && src.type !== 'silence') setSource.mutate({ type: 'silence' })
-  }
   const ownRelay = src.type === 'relay' && !r.presets.some((p) => p.url === src.url) ? src : null
   const relayIcon = <RadioIcon size={18} aria-hidden="true" style={{ flex: 'none', color: 'var(--brand-primary)' }} />
 
@@ -178,7 +202,8 @@ function SourceCard({ r }: { r: Radio }) {
     <section className="card">
       <div className="card-h">{S.radio.musicTitle}</div>
       <div className="card-b stack" style={{ gap: 14 }}>
-        <Seg value={tab} options={tabs} onChange={pick} label={S.radio.sourceLabel} />
+        <MusicSwitch r={r} />
+        <Seg value={tab} options={tabs} onChange={setTab} label={S.radio.sourceLabel} />
 
         {tab === 'stations' && (
           <div className="stack" style={{ gap: 8 }}>
@@ -283,13 +308,6 @@ function SourceCard({ r }: { r: Radio }) {
             <div className="muted" style={{ fontSize: 12 }}>
               {S.radio.urlHint}
             </div>
-          </div>
-        )}
-
-        {tab === 'silence' && (
-          <div className="banner" role="status">
-            <Info size={16} aria-hidden="true" style={{ flex: 'none' }} />
-            <div>{S.radio.silenceBanner}</div>
           </div>
         )}
       </div>
@@ -807,7 +825,6 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
       active: src.type === 'userplaylist' && src.playlistId === p.id,
       source: { type: 'userplaylist', playlistId: p.id } as Source,
     })),
-    { id: 'silence', label: S.radio.silenceName, active: src.type === 'silence', source: { type: 'silence' } },
   ]
   return (
     <div className="m-only stack" style={{ gap: 14 }}>
@@ -853,6 +870,9 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
       <LyricsPanel on={r.learn.mode && narrow} lang={r.learn.lang} />
 
       <div className="lbl">{S.radio.mobileMusic}</div>
+      <section className="card card-b">
+        <MusicSwitch r={r} />
+      </section>
       <div className="m-chips">
         {chips.map((c) => (
           <button type="button" key={c.id} className={`m-chip${c.active ? ' on' : ''}`} onClick={() => setSource.mutate(c.source)}>
