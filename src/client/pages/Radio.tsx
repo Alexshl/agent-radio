@@ -147,6 +147,11 @@ export function MusicSwitch({ r }: { r: Radio }) {
         <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.musicSwitch}</div>
         <Switch on={on} disabled={save.isPending} label={S.remote.musicSwitch} onChange={(v) => save.mutate(v)} />
       </div>
+      {!on && (
+        <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
+          {S.remote.musicOffHint}
+        </div>
+      )}
       {on && r.station.source.type === 'silence' && (
         <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
           {S.remote.musicPickSource}
