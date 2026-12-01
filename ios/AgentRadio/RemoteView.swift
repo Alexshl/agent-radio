@@ -172,7 +172,7 @@ private struct NowSection: View {
                 }
             }
             HStack(spacing: 16) {
-                Button { radio.toggle() } label: {
+                Button { radio.toggle(); Task { await store.refresh() } } label: {
                     ZStack {
                         Circle().fill(Color.accentColor)
                         if radio.wantsPlaying && !radio.isPlaying {
