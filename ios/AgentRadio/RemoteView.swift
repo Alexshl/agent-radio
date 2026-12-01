@@ -162,6 +162,11 @@ private struct NowSection: View {
 
     var body: some View {
         Section {
+            if let on = store.radio?.station.musicOn {
+                Toggle(isOn: Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })) {
+                    Label { Text(verbatim: "Музика") } icon: { Image(systemName: "music.note") }
+                }
+            }
             HStack(spacing: 16) {
                 Button { radio.toggle() } label: {
                     ZStack {
@@ -309,7 +314,7 @@ private struct ReplaySection: View {
 // MARK: - Sources
 
 private enum SourceTab: String, CaseIterable, Identifiable {
-    case silence = "Тиша", playlists = "Плейлисти", folders = "Папки", stations = "Станції"
+    case playlists = "Плейлисти", folders = "Папки", stations = "Станції"
     var id: String { rawValue }
 }
 
@@ -363,8 +368,7 @@ private struct SourcesSection: View {
             guard let r, !tabSet else { return }
             tabSet = true
             switch r.station.source {
-            case .silence: tab = .silence
-            case .userPlaylist: tab = .playlists
+            case .silence, .userPlaylist: tab = .playlists
             case .playlist: tab = .folders
             case .relay: tab = .stations
             }
@@ -381,8 +385,6 @@ private struct SourcesSection: View {
         guard let r = store.radio else { return [] }
         let src = r.station.source
         switch tab {
-        case .silence:
-            return [Row(id: "silence", name: "Тиша", meta: "Лише голос", icon: "speaker.slash", active: src == .silence, source: .silence)]
         case .playlists:
             return r.playlists.map { p in
                 Row(id: p.id, name: p.name, meta: Self.tracks(p.count), icon: "music.note.list",
