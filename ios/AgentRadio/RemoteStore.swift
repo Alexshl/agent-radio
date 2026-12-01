@@ -122,11 +122,10 @@ final class RemoteStore: NSObject, ObservableObject {
     func start() {
         guard pollTask == nil, signedIn else { return }
         pollTask = Task { [weak self] in
-            var tick = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if tick % 6 == 0 { await self.refresh() } else { await self.refreshLive() }
-                tick += 1
+                // the whole state every 5 s: a switch flipped on another device shows up here quickly
+                await self.refresh()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
