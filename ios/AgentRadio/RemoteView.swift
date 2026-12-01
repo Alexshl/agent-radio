@@ -125,6 +125,37 @@ private struct StatusPill: View {
     }
 }
 
+/// Green when playing, yellow while the stream is a few seconds late, red when it is not coming back or the station is off air.
+private struct LiveState: View {
+    @EnvironmentObject private var radio: RadioPlayer
+    @EnvironmentObject private var store: RemoteStore
+    @State private var waitingSince: Date?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let (text, color) = state(at: ctx.date)
+            Text(verbatim: text).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(color)
+        }
+        .onAppear { sync() }
+        .onChange(of: radio.isPlaying) { _ in sync() }
+        .onChange(of: radio.wantsPlaying) { _ in sync() }
+    }
+
+    private func sync() {
+        if radio.wantsPlaying && !radio.isPlaying { if waitingSince == nil { waitingSince = Date() } } else { waitingSince = nil }
+    }
+
+    private func state(at now: Date) -> (String, Color) {
+        if !radio.wantsPlaying { return ("Не слухаєте", .secondary) }
+        if store.live?.up == false { return ("● Ефір недоступний", .red) }
+        if radio.isPlaying { return ("● Наживо", .green) }
+        let s = Int(now.timeIntervalSince(waitingSince ?? now))
+        if s < 3 { return ("Підключення…", .secondary) }
+        if s < 20 { return ("● Затримка \(s) с", .yellow) }
+        return ("● Немає зв’язку", .red)
+    }
+}
+
 private struct NowSection: View {
     @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
@@ -155,9 +186,7 @@ private struct NowSection: View {
                         .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     Text(verbatim: store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
-                    Text(verbatim: radio.isPlaying ? "● Наживо" : radio.wantsPlaying ? "Підключення…" : "Не слухаєте")
-                        .font(.caption)
-                        .foregroundStyle(radio.isPlaying ? Color.red : Color.secondary)
+                    LiveState()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
