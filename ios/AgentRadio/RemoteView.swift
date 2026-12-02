@@ -5,6 +5,7 @@ struct RemoteView: View {
     @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
     @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var reply: VoiceReplyController
     @State private var showLog = false
 
     var body: some View {
@@ -28,6 +29,7 @@ struct RemoteView: View {
                 }
             }
             .sheet(isPresented: $showLog) { NavigationStack { LogView(log: radio.log) } }
+            .sheet(isPresented: $reply.sheetOpen, onDismiss: { reply.close() }) { VoiceReplySheet().environmentObject(reply) }
         }
         .onAppear { store.start() }
         .onChange(of: phase) { _, p in
@@ -295,10 +297,6 @@ private struct ReplaySection: View {
             }
             .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
-            // a reply in progress stays on screen even when newer messages pushed its message out of the list
-            if let mid = vr.messageId, vr.phase != .idle, !messages.contains(where: { $0.id == mid }) {
-                VoiceReplyView(messageId: mid)
-            }
             if messages.isEmpty {
                 Text(verbatim: "Повідомлень ще немає").foregroundStyle(.secondary)
             }
@@ -321,7 +319,7 @@ private struct ReplaySection: View {
                     .disabled(store.busy != nil)
                     .frame(width: 32)
                 }
-                if m.canReply == true { VoiceReplyView(messageId: m.id) }
+                if m.canReply == true { VoiceReplyView(message: m) }
               }
               .padding(.vertical, 2)
               // one full-width line between messages, none between a message and its reply button
