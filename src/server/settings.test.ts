@@ -75,6 +75,21 @@ describe('user settings', () => {
     expect(st).toMatchObject({ lang: 'en', voice: 'openai:alloy', speakSession: false, chime: false })
   })
 
+  it('stores the voice-reply wait switch (off by default); /api/status and /api/app/radio return it', async () => {
+    const t = setup()
+    const { token } = await userWithKey(t, 'a@x.io')
+    const cookie = await login(t, 'a@x.io')
+    const status = async () =>
+      (await (await t.req('/api/status', { headers: { Authorization: `Bearer ${token}` } })).json()) as Record<string, unknown>
+    const radio = async () => (await (await t.req('/api/app/radio', { cookie })).json()) as { settings: Record<string, unknown> }
+    expect(await status()).toMatchObject({ waitVoiceReply: false })
+    expect((await radio()).settings).toMatchObject({ waitVoiceReply: false })
+    expect((await t.req('/api/app/settings', { cookie, method: 'PATCH', json: { waitVoiceReply: true } })).status).toBe(200)
+    expect(await status()).toMatchObject({ waitVoiceReply: true })
+    expect((await radio()).settings).toMatchObject({ waitVoiceReply: true })
+    expect((await t.req('/api/app/settings', { cookie, method: 'PATCH', json: { waitVoiceReply: 'yes' } })).status).toBe(400)
+  })
+
   it('accepts each of the 8 summary languages, returns it in /api/status and rejects an unknown one', async () => {
     const t = setup()
     const { token } = await userWithKey(t, 'a@x.io')

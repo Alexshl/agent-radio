@@ -175,6 +175,14 @@ describe('agent-radio CLI', () => {
     const r = await run(['status'])
     expect(r.out).toContain('listening: no')
     expect(r.out).toContain('language: uk')
+    expect(r.out).toContain('voice wait: no')
+  })
+
+  it('status prints the voice wait switch', async () => {
+    respond = (_q, res) =>
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"up":true,"listeners":1,"lang":"uk","waitVoiceReply":true}')
+    expect((await run(['status'])).out).toContain('voice wait: yes')
+    expect((await run(['status'], { env: { AGENT_RADIO_JSON_TOOL: 'sh' } })).out).toContain('voice wait: yes')
   })
 
   it('play uploads the file with the intro as multipart', async () => {

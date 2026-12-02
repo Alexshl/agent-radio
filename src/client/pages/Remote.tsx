@@ -26,7 +26,7 @@ import { Shell } from '../layouts/Shell'
 import { fmtTime } from '../lib/format'
 import { LAG_SHOW_S } from '../lib/player-controller'
 import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
-import { LevelSlider, MusicSwitch, useSetSource } from './Radio'
+import { LevelSlider, MusicSwitch, VoiceWaitSwitch, useSetSource } from './Radio'
 
 type Tab = 'playlists' | 'folders' | 'stations'
 
@@ -448,8 +448,9 @@ export function Remote() {
           </header>
           <div className="rc-col-left">
             <section className="card">
-              <div className="card-b">
+              <div className="card-b stack" style={{ gap: 14 }}>
                 <MusicSwitch r={r} />
+                <VoiceWaitSwitch r={r} />
               </div>
             </section>
             <NowCard r={r} live={live.data} />

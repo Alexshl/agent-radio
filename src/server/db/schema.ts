@@ -23,6 +23,8 @@ export const users = sqliteTable(
     speakSession: integer('speak_session', { mode: 'boolean' }).notNull().default(true),
     // a message in another language than `lang` is translated into it before the voice reads it
     translateMessages: integer('translate_messages', { mode: 'boolean' }).notNull().default(true),
+    // conversation mode: the hook waits for a voice reply before showing a question
+    waitVoiceReply: integer('wait_voice_reply', { mode: 'boolean' }).notNull().default(false),
     // speech rate multiplier 0.8..1.6
     speechRate: real('speech_rate').notNull().default(1),
     // "Learn language" mode: the app queues the songs of the user's playlist itself and says who sings before some of them.

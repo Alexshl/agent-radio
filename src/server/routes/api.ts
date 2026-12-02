@@ -147,6 +147,7 @@ export function apiRoutes(deps: FullDeps) {
       // what the agent skill needs to write the summary
       lang: user.lang,
       speakSession: user.speakSession,
+      waitVoiceReply: user.waitVoiceReply,
       chime: st.chime,
       voice: user.voice,
       speechRate: user.speechRate,

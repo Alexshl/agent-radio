@@ -146,7 +146,7 @@ describe('agent-radio-hook.sh replies', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
   // a stand-in agent-radio: `status` as given, `inbox` prints `inbox` (or fails when null)
-  function fakeRadio(listening: boolean, inbox: string | null) {
+  function fakeRadio(listening: boolean, inbox: string | null, voiceWait = true) {
     const f = join(dir, 'bin/agent-radio')
     const log = join(dir, 'calls.log')
     writeFileSync(
@@ -154,7 +154,7 @@ describe('agent-radio-hook.sh replies', () => {
       `#!/bin/sh
 echo "$*" >>'${log}'
 case "$1" in
-  status) printf 'radio: online\\nlistening: ${listening ? 'yes' : 'no'}\\nlanguage: en\\n' ;;
+  status) printf 'radio: online\\nlistening: ${listening ? 'yes' : 'no'}\\nlanguage: en\\nvoice wait: ${voiceWait ? 'yes' : 'no'}\\n' ;;
   inbox) ${inbox === null ? 'exit 1' : 'cat "$0.inbox"'} ;;
 esac
 `,
@@ -200,18 +200,39 @@ esac
     expect(readFileSync(log, 'utf8')).toContain(`inbox --json --session ${SID} --wait 110`)
   })
 
+  it('question: listening but voice wait off -> a pending reply is delivered with --wait 0, no long wait', async () => {
+    const { readFileSync } = await import('node:fs')
+    const log = fakeRadio(true, REPLIES, false)
+    const transcript = join(dir, 't.jsonl')
+    writeFileSync(
+      transcript,
+      [{ type: 'user', message: { role: 'user', content: 'hi' } }, JSON.parse(say)].map((e) => JSON.stringify(e)).join('\n'),
+    )
+    const r = spawnSync('sh', [HOOK, 'question'], {
+      input: JSON.stringify({ transcript_path: transcript, session_id: SID }),
+      env: { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, HOME: dir },
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+    const calls = readFileSync(log, 'utf8')
+    expect(calls).toContain(`inbox --json --session ${SID} --wait 0`)
+    expect(calls).not.toContain('--wait 110')
+  })
+
   it('question: the summary guard keeps priority', () => {
     fakeRadio(true, REPLIES)
     const out = JSON.parse(hook('question').out)
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain('agent-radio say')
   })
 
-  it('question: no output without replies, or when nobody listens (inbox not called)', async () => {
+  it('question: no output without replies, or when nobody listens (no waiting: --wait 0)', async () => {
     const { existsSync, readFileSync } = await import('node:fs')
     const transcript = join(dir, 't.jsonl')
     const log = fakeRadio(false, REPLIES)
-    expect(hook('question').out).toBe('')
-    expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toContain('inbox')
+    // nobody listens: no waiting, but a reply that is already pending is still handed over
+    expect(JSON.parse(hook('question').out).hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(readFileSync(log, 'utf8')).toContain('--wait 0')
+    expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toContain('--wait 110')
     fakeRadio(true, '{"replies":[]}')
     writeFileSync(
       transcript,

@@ -381,6 +381,8 @@ export const et: Strings = {
     playing: 'Mängib',
     switching: 'Vahetan…',
     musicSwitch: 'Mängi muusikat',
+    waitVoiceSwitch: 'Oota hääl-vastust',
+    waitVoiceHint: 'Enne küsimist ootab sessioon kuni 2 minutit sinu häälvastust',
     musicOffHint: 'Väljas: eetris on ainult häälsõnumid.',
     musicPickSource: 'Muusika on sees, kuid allikas pole valitud. Vali see allolevatest vahekaartidest.',
     noPlaylists: 'Esitusloendeid veel ei ole',

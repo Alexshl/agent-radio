@@ -382,6 +382,8 @@ export const lt: Strings = {
     playing: 'Groja',
     switching: 'Perjungiu…',
     musicSwitch: 'Groti muziką',
+    waitVoiceSwitch: 'Laukti balso atsakymo',
+    waitVoiceHint: 'Prieš klausdama sesija iki 2 minučių laukia tavo balso atsakymo',
     musicOffHint: 'Išjungta: eteryje tik balso žinutės.',
     musicPickSource: 'Muzika įjungta, bet šaltinis nepasirinktas. Pasirinkite jį žemiau esančiuose skirtukuose.',
     noPlaylists: 'Grojaraščių dar nėra',

@@ -383,6 +383,8 @@ export const de: Strings = {
     playing: 'Läuft',
     switching: 'Wechsle…',
     musicSwitch: 'Musik spielen',
+    waitVoiceSwitch: 'Auf Sprachantwort warten',
+    waitVoiceHint: 'Vor einer Frage wartet die Sitzung bis zu 2 Minuten auf deine Sprachantwort',
     musicOffHint: 'Aus: nur Sprachnachrichten laufen.',
     musicPickSource: 'Musik ist an, aber keine Quelle gewählt. Wähle eine in den Tabs unten.',
     noPlaylists: 'Noch keine Playlists',

@@ -4,7 +4,7 @@
 #   agent-radio-hook.sh stop      -> Stop hook        (blocks the stop once)
 #   agent-radio-hook.sh question  -> PreToolUse hook on AskUserQuestion (denies the question once)
 # It also hands the user's voice replies (agent-radio inbox) to the session:
-#   question: waits up to 110 s for a reply and denies the question with it; post (PostToolUse) / prompt (UserPromptSubmit): additional context;
+#   question: waits up to 110 s for a reply (only with "voice wait: yes" in the status) and denies the question with it; post (PostToolUse) / prompt (UserPromptSubmit): additional context;
 #   stop: blocks the stop with the reply.
 # Fast and silent when the radio is offline, nobody listens, or agent-radio is not installed.
 MODE="${1:-stop}"
@@ -155,14 +155,17 @@ EOF
 }
 
 # the reply inbox: voice replies of the user to this Claude Code session (agent-radio inbox)
-#   question: waits up to 110 s (only while someone listens) and denies the question with the reply as the answer
+#   question: waits up to 110 s (only while someone listens and "voice wait" is on; otherwise a quick look) and denies the question with the reply as the answer
 #   post / prompt / stop: a quick look, the reply goes in as additional context (stop: blocks the stop with it)
 reply_inbox() {
   if [ "$MODE" = question ]; then
     STATUS="$(timeout 4 agent-radio status 2>/dev/null)" || return 0
-    printf '%s\n' "$STATUS" | grep -q '^listening: yes' || return 0
+    # conversation mode: wait for a voice reply only when the user listens and switched "voice wait" on; otherwise just hand over a pending reply
+    if printf '%s\n' "$STATUS" | grep -q '^listening: yes' && printf '%s\n' "$STATUS" | grep -q '^voice wait: yes'; then
+      QUESTION_WAIT=110
+    fi
   fi
-  AR_MODE="$MODE" AR_INPUT="$INPUT" python3 - <<'EOF'
+  AR_WAIT="${QUESTION_WAIT:-0}" AR_MODE="$MODE" AR_INPUT="$INPUT" python3 - <<'EOF'
 import json, os, re, subprocess, sys
 
 mode = os.environ["AR_MODE"]
@@ -171,7 +174,7 @@ try:
     sid = str(data.get("session_id") or "")
     if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", sid):
         sys.exit(0)
-    wait = 110 if mode == "question" else 0
+    wait = int(os.environ.get("AR_WAIT") or 0)
     r = subprocess.run(["agent-radio", "inbox", "--json", "--session", sid, "--wait", str(wait)],
                        capture_output=True, text=True, timeout=wait + 15)
     replies = json.loads(r.stdout).get("replies") or []

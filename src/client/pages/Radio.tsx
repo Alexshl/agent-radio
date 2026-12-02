@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, Copy, FolderOpen, Info, Music, Pause, Play, Radio as RadioIcon, Settings2, Volume2 } from 'lucide-react'
+import { BookOpen, Copy, FolderOpen, Info, Mic, Music, Pause, Play, Radio as RadioIcon, Settings2, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { get, patch, post, put } from '../api/client'
@@ -162,6 +162,34 @@ export function MusicSwitch({ r }: { r: Radio }) {
   )
 }
 
+// Conversation mode: before showing a question the Claude Code session waits for a voice reply (the hook reads it from the status).
+export function VoiceWaitSwitch({ r }: { r: Radio }) {
+  const qc = useQueryClient()
+  const fail = useErrorToast()
+  const save = useMutation({
+    mutationFn: (waitVoiceReply: boolean) => patch('/app/settings', { waitVoiceReply }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['radio'] }),
+    onError: fail,
+  })
+  return (
+    <div>
+      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+        <Mic size={20} aria-hidden="true" style={{ flex: 'none', color: 'var(--brand-primary)' }} />
+        <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.waitVoiceSwitch}</div>
+        <Switch
+          on={r.settings.waitVoiceReply}
+          disabled={save.isPending}
+          label={S.remote.waitVoiceSwitch}
+          onChange={(v) => save.mutate(v)}
+        />
+      </div>
+      <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
+        {S.remote.waitVoiceHint}
+      </div>
+    </div>
+  )
+}
+
 function LiveBadge({ live, listening }: { live?: Live; listening: boolean }) {
   if (!live?.up) {
     return (
@@ -209,6 +237,7 @@ function SourceCard({ r }: { r: Radio }) {
       <div className="card-h">{S.radio.musicTitle}</div>
       <div className="card-b stack" style={{ gap: 14 }}>
         <MusicSwitch r={r} />
+        <VoiceWaitSwitch r={r} />
         <Seg value={tab} options={tabs} onChange={setTab} label={S.radio.sourceLabel} />
 
         {tab === 'stations' && (
@@ -880,8 +909,9 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
       <LyricsPanel on={r.learn.mode && narrow} lang={r.learn.lang} />
 
       <div className="lbl">{S.radio.mobileMusic}</div>
-      <section className="card card-b">
+      <section className="card card-b stack" style={{ gap: 14 }}>
         <MusicSwitch r={r} />
+        <VoiceWaitSwitch r={r} />
       </section>
       <div className="m-chips">
         {chips.map((c) => (

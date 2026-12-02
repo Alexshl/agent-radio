@@ -382,6 +382,8 @@ export const lv: Strings = {
     playing: 'Skan',
     switching: 'Pārslēdzu…',
     musicSwitch: 'Atskaņot mūziku',
+    waitVoiceSwitch: 'Gaidīt balss atbildi',
+    waitVoiceHint: 'Pirms jautājuma sesija līdz 2 minūtēm gaida tavu balss atbildi',
     musicOffHint: 'Izslēgts: ēterā tikai balss ziņas.',
     musicPickSource: 'Mūzika ir ieslēgta, bet avots nav izvēlēts. Izvēlieties to cilnēs zemāk.',
     noPlaylists: 'Repertuāru vēl nav',

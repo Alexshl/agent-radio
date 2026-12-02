@@ -59,6 +59,7 @@ const settingsBody = z.object({
   lang: z.enum(SUMMARY_LANGS).optional(),
   speakSession: z.boolean().optional(),
   translateMessages: z.boolean().optional(),
+  waitVoiceReply: z.boolean().optional(),
   chime: z.boolean().optional(),
   musicOn: z.boolean().optional(),
   duckDb: z.number().min(0).max(40).optional(),
@@ -184,6 +185,7 @@ export function appRoutes(deps: FullDeps) {
         lang: user.lang,
         speakSession: user.speakSession,
         translateMessages: user.translateMessages,
+        waitVoiceReply: user.waitVoiceReply,
         speechRate: user.speechRate,
       },
       learn: learnView(db, user, deps.llm),
@@ -279,6 +281,7 @@ export function appRoutes(deps: FullDeps) {
     if (b.lang) userSet.lang = b.lang
     if (b.speakSession !== undefined) userSet.speakSession = b.speakSession
     if (b.translateMessages !== undefined) userSet.translateMessages = b.translateMessages
+    if (b.waitVoiceReply !== undefined) userSet.waitVoiceReply = b.waitVoiceReply
     if (b.speechRate !== undefined) userSet.speechRate = b.speechRate
     if (Object.keys(userSet).length)
       db.update(users)

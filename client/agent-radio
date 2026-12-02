@@ -235,6 +235,7 @@ cmd_status() {
   title=$(printf '%s' "$HTTP_BODY" | jget title)
   listening=$(printf '%s' "$HTTP_BODY" | jget listening)
   reconnecting=$(printf '%s' "$HTTP_BODY" | jget reconnecting)
+  waitvoice=$(printf '%s' "$HTTP_BODY" | jget waitVoiceReply)
   listeners=${listeners:-0}
   if [ "$up" = "true" ]; then echo "agent-radio: online"; else echo "agent-radio: offline"; fi
   echo "listeners: $listeners"
@@ -242,6 +243,7 @@ cmd_status() {
   if [ "$listening" = "true" ] || [ "$listeners" -gt 0 ] 2>/dev/null; then echo "listening: yes"; else echo "listening: no"; fi
   [ "$reconnecting" = "true" ] && echo "reconnecting: yes"
   echo "language: ${lang:-uk}"
+  if [ "$waitvoice" = "true" ]; then echo "voice wait: yes"; else echo "voice wait: no"; fi
   [ -n "$title" ] && echo "now playing: $title"
   exit 0
 }

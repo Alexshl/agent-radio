@@ -61,7 +61,14 @@ export interface Radio {
     m3uUrl: string
     webStreamPath: string
   }
-  settings: { voice: string | null; lang: string; speakSession: boolean; translateMessages: boolean; speechRate: number }
+  settings: {
+    voice: string | null
+    lang: string
+    speakSession: boolean
+    translateMessages: boolean
+    waitVoiceReply: boolean
+    speechRate: number
+  }
   learn: LearnSettings
   allowOwnUrls: boolean
   defaultVoice: string

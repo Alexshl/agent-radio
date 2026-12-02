@@ -381,6 +381,8 @@ export const sv: Strings = {
     playing: 'Spelar',
     switching: 'Byter…',
     musicSwitch: 'Spela musik',
+    waitVoiceSwitch: 'Vänta på röstsvar',
+    waitVoiceHint: 'Före en fråga väntar sessionen upp till 2 minuter på ditt röstsvar',
     musicOffHint: 'Av: bara röstmeddelanden sänds.',
     musicPickSource: 'Musiken är på, men ingen källa är vald. Välj en under flikarna nedan.',
     noPlaylists: 'Inga spellistor än',

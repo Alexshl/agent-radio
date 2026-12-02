@@ -379,6 +379,8 @@ export const en: Strings = {
     playing: 'Playing',
     switching: 'Switching…',
     musicSwitch: 'Play music',
+    waitVoiceSwitch: 'Wait for voice reply',
+    waitVoiceHint: 'Before asking, the session waits up to 2 minutes for your voice reply',
     musicOffHint: 'Off: only voice messages are on air.',
     musicPickSource: 'Music is on, but no source is picked. Choose one in the tabs below.',
     noPlaylists: 'No playlists yet',
