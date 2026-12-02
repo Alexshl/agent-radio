@@ -221,6 +221,7 @@ final class VoiceReplyController: ObservableObject {
                 let _: Empty = try await api.call("POST", "app/replies/\(id)/send", body: B(text: text))
                 phase = .waiting(id: id, text: text)
                 poll(id)
+                sheetOpen = false // sent: the state stays next to the message
             } catch { phase = .failed(id: id, error: T.sttError) }
         }
     }
