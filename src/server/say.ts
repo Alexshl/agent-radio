@@ -54,15 +54,24 @@ export type AirResult = { id: string; status: 'aired' | 'skipped' | 'queued' | '
 
 export async function airMessage(
   deps: FullDeps,
-  p: { user: UserRow; station: StationRow; session: string; host: string | null; text: string },
+  p: { user: UserRow; station: StationRow; session: string; host: string | null; text: string; claudeSession?: string | null },
 ): Promise<AirResult> {
   const { db, config, tts, delivery, listeners: tracker } = deps
-  const { user, station: st, session, host, text } = p
+  const { user, station: st, session, host, text, claudeSession } = p
   checkHourlyLimit(deps, user.id)
   const ls = await tracker.observe(st.id)
   if (ls.listeners === null) throw new HttpError(503, 'engine_unavailable', 'Streaming server is not reachable')
   const listeners = ls.listeners
-  const base = { id: newId(), userId: user.id, session, host, text, type: 'voice', createdAt: nowIso() }
+  const base = {
+    id: newId(),
+    userId: user.id,
+    session,
+    host,
+    text,
+    claudeSession: claudeSession ?? null,
+    type: 'voice',
+    createdAt: nowIso(),
+  }
   if (listeners === 0 && !ls.recentlyListening) {
     db.insert(messages)
       .values({ ...base, status: 'skipped', clipPath: null, reason: 'nobody_listening' })

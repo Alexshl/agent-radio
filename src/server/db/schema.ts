@@ -114,9 +114,34 @@ export const messages = sqliteTable(
     attempts: integer('attempts').notNull().default(0),
     // why a message was not played: nobody_listening | expired | tts_failed | push_failed | not_started | engine_restarted
     reason: text('reason'),
+    // the Claude Code session that sent the message (voice replies are delivered back to it); never shown to the browser
+    claudeSession: text('claude_session'),
     createdAt: text('created_at').notNull(),
   },
   (t) => [index('messages_user_created').on(t.userId, t.createdAt)],
+)
+
+// Voice replies to a Claude Code session: dictated in the browser, transcribed, fetched by a hook of that session (GET /api/replies).
+// transcribing | new (text ready, waiting for the session) | delivered | failed (transcription failed, the audio is kept for a retry) | expired | cancelled
+export const replies = sqliteTable(
+  'replies',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    messageId: text('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    claudeSession: text('claude_session').notNull(),
+    text: text('text'),
+    audioPath: text('audio_path'),
+    status: text('status').notNull(),
+    error: text('error'),
+    createdAt: text('created_at').notNull(),
+    deliveredAt: text('delivered_at'),
+  },
+  (t) => [index('replies_session_status').on(t.claudeSession, t.status)],
 )
 
 // Browser sessions: only sha256 of the cookie token is stored.

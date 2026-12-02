@@ -1,10 +1,10 @@
 // The signed-in user's API (cookie session): /api/app/*
-import { existsSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { extname, join } from 'node:path'
 import { and, desc, eq, gte } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { messages, presets, stations, tracks, users } from '../db/schema'
+import { messages, presets, replies, stations, tracks, users } from '../db/schema'
 import { visibleToUsers } from '../presets-health'
 import type { FullDeps } from '../deps'
 import type { AppEnv } from '../env'
@@ -16,12 +16,13 @@ import { DIAG_MAX_BODY, appendDiag, diagBody, tailDiag } from '../lib/diag'
 import { SecretStore, getAppSecret } from '../lib/secrets'
 import { RateLimiter } from '../lib/rate-limit'
 import { HttpError, badRequest, notFound } from '../lib/http'
-import { nowIso, randomToken } from '../lib/ids'
+import { newId, nowIso, randomToken } from '../lib/ids'
 import { serveFile } from '../lib/serve-file'
 import { getSetting } from '../lib/settings'
 import { createPlaylist, deletePlaylist, getPlaylist, listPlaylists, playlistBody, updatePlaylist } from '../playlists'
 import { applyLearnMode, closeOpenPlays, learnAvailable, learnView, setSkip } from '../learn/plays'
 import { learnArchive, learnNow, learnSong } from '../learn/view'
+import { replyView, transcribeReply } from '../replies'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, notReplay, spokenText } from '../say'
@@ -101,6 +102,8 @@ export function appRoutes(deps: FullDeps) {
     hasClip: !!m.clipPath && existsSync(m.clipPath),
     note: m.note,
     reason: m.reason,
+    // a voice reply can be dictated (the Claude Code session id itself stays on the server)
+    canReply: !!m.claudeSession,
     createdAt: m.createdAt,
   })
 
@@ -555,6 +558,93 @@ export function appRoutes(deps: FullDeps) {
       throw new HttpError(502, 'tts_failed', 'Could not synthesize the message')
     }
     return c.json({ ok: true })
+  })
+
+  // ---- voice replies to a Claude Code session: dictate, transcribe (whisper), edit; the session fetches it (GET /api/replies) ----
+  const REPLY_EXT = new Set(['.webm', '.mp4', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.mp3'])
+  const REPLY_MAX_BYTES = 10 * 1024 * 1024
+
+  const ownReply = (userId: string, id: string) => {
+    const row = db
+      .select()
+      .from(replies)
+      .where(and(eq(replies.id, id), eq(replies.userId, userId)))
+      .get()
+    if (!row) throw notFound('Reply not found')
+    return row
+  }
+
+  r.post('/messages/:id/reply', async (c) => {
+    const user = c.get('user')
+    const m = ownMessage(user.id, c.req.param('id'))
+    if (!m.claudeSession) throw new HttpError(409, 'no_reply_target', 'This message did not come from a Claude Code session')
+    if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
+    const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
+    const id = newId()
+    // the upload stays as the stored audio (a failed transcription can be retried)
+    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
+    try {
+      renameSync(up.file, audioPath)
+    } catch {
+      rmSync(up.file, { force: true })
+      throw new HttpError(500, 'store_failed', 'Could not store the audio')
+    }
+    const created = db
+      .insert(replies)
+      .values({
+        id,
+        userId: user.id,
+        messageId: m.id,
+        claudeSession: m.claudeSession,
+        audioPath,
+        status: 'transcribing',
+        createdAt: nowIso(),
+      })
+      .returning()
+      .get()
+    const row = await transcribeReply(db, deps.stt, created)
+    return c.json({ id: row.id, status: row.status, text: row.text, error: row.error })
+  })
+
+  r.post('/replies/:id/retry', async (c) => {
+    const row = ownReply(c.get('user').id, c.req.param('id'))
+    if (row.status !== 'failed') throw new HttpError(409, 'not_failed', 'Only a failed reply can be retried')
+    if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
+    const next = await transcribeReply(db, deps.stt, row)
+    return c.json({ id: next.id, status: next.status, text: next.text, error: next.error })
+  })
+
+  r.patch('/replies/:id', async (c) => {
+    const row = ownReply(c.get('user').id, c.req.param('id'))
+    const parsed = z.object({ text: z.string().trim().min(1).max(4000) }).safeParse(await c.req.json().catch(() => null))
+    if (!parsed.success) throw badRequest('invalid_body', 'Expected {text}')
+    // the status is part of the condition: a reply taken by the session a moment ago is not changed
+    const upd = db
+      .update(replies)
+      .set({ text: parsed.data.text })
+      .where(and(eq(replies.id, row.id), eq(replies.status, 'new')))
+      .returning()
+      .get()
+    if (!upd) throw new HttpError(409, 'not_editable', 'The reply is not waiting any more')
+    return c.json(replyView(upd))
+  })
+
+  r.delete('/replies/:id', (c) => {
+    const row = ownReply(c.get('user').id, c.req.param('id'))
+    const upd = db
+      .update(replies)
+      .set({ status: 'cancelled' })
+      .where(and(eq(replies.id, row.id), eq(replies.status, 'new')))
+      .returning()
+      .get()
+    if (!upd) throw new HttpError(409, 'not_cancellable', 'The reply is not waiting any more')
+    return c.json(replyView(upd))
+  })
+
+  r.get('/messages/:id/replies', (c) => {
+    const m = ownMessage(c.get('user').id, c.req.param('id'))
+    const rows = db.select().from(replies).where(eq(replies.messageId, m.id)).orderBy(desc(replies.createdAt)).all()
+    return c.json({ replies: rows.map(replyView) })
   })
 
   // ---- pronunciation dictionary (own entries; the global ones are read-only here) ----

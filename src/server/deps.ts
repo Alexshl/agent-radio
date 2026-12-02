@@ -15,6 +15,7 @@ import { UserLock } from './lib/user-lock'
 import { type Resolver, type Transport, defaultResolver, nodeTransport } from './lib/safe-fetch'
 import { type PresetProbe, ffmpegProbe } from './presets-health'
 import { FfmpegMedia, type MediaTools } from './media'
+import { type Stt, createStt } from './stt'
 import { TtsRegistry, type TtsService } from './tts'
 
 // What the request handlers work with. The first six are required; the rest has defaults (see withDefaults) and is passed in tests.
@@ -48,6 +49,8 @@ export interface Deps {
   learnPrep?: SongPreparer
   // preset station health check (ffmpeg; injectable for tests)
   presetProbe?: PresetProbe
+  // speech-to-text for voice replies (whisper server; injectable for tests)
+  stt?: Stt
 }
 
 export type FullDeps = Required<Deps>
@@ -76,5 +79,6 @@ export function withDefaults(d: Deps): FullDeps {
     controlLimiter: d.controlLimiter ?? new RateLimiter(30),
     userLock: d.userLock ?? new UserLock(),
     presetProbe: d.presetProbe ?? ffmpegProbe(d.config.ffmpegBin),
+    stt: d.stt ?? createStt(d.config, d.fetchImpl),
   }
 }

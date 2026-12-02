@@ -5,6 +5,7 @@ import { and, isNotNull, lt, sql } from 'drizzle-orm'
 import type { Config } from './config'
 import type { Db } from './db/client'
 import { invites, messages, sessions } from './db/schema'
+import { cleanupReplies } from './replies'
 
 export interface CleanupResult {
   messages: number
@@ -25,6 +26,8 @@ export function cleanup(db: Db, config: Config, now = Date.now()): CleanupResult
   db.delete(invites)
     .where(lt(invites.expiresAt, new Date(now - 7 * 86400_000).toISOString()))
     .run()
+
+  cleanupReplies(db, now)
 
   let clips = 0
   const dir = join(config.sharedDir, 'clips')

@@ -14,6 +14,7 @@ import { createApiKey } from './lib/api-keys'
 import type { Resolver, Transport } from './lib/safe-fetch'
 import { SecretStore } from './lib/secrets'
 import type { PresetProbe } from './presets-health'
+import type { Stt } from './stt'
 import { TtsRegistry } from './tts'
 import { hashPassword } from './lib/password'
 import { RateLimiter } from './lib/rate-limit'
@@ -48,6 +49,7 @@ export function setup(
     authLimit?: number
     transport?: Transport
     presetProbe?: PresetProbe
+    stt?: Stt
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ar-test-'))
@@ -123,6 +125,7 @@ export function setup(
     resolver: fakeResolver,
     transport: opts.transport,
     presetProbe: opts.presetProbe,
+    stt: opts.stt,
   }
   const full = withDefaults(deps)
   const app = createApp(full)
