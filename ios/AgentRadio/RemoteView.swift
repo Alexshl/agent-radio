@@ -282,6 +282,7 @@ private struct ReplaySection: View {
                 Text(verbatim: "Повідомлень ще немає").foregroundStyle(.secondary)
             }
             ForEach(messages) { m in
+              VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
@@ -299,8 +300,11 @@ private struct ReplaySection: View {
                     .disabled(store.busy != nil)
                     .frame(width: 32)
                 }
-                .padding(.vertical, 2)
                 if m.canReply == true { VoiceReplyView(messageId: m.id) }
+              }
+              .padding(.vertical, 2)
+              // one full-width line between messages, none between a message and its reply button
+              .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
             }
         } header: {
             Text(verbatim: "Повтор")
