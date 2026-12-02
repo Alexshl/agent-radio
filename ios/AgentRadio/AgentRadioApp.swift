@@ -13,6 +13,11 @@ struct AgentRadioApp: App {
         _store = StateObject(wrappedValue: store)
         let vr = VoiceReplyController()
         vr.api = { [weak store] in store?.currentApi }
+        vr.pauseRadio = { [weak player] in
+            guard let player, player.wantsPlaying else { return false }
+            player.stop(); return true
+        }
+        vr.resumeRadio = { [weak player] in player?.play() }
         _reply = StateObject(wrappedValue: vr)
     }
 
