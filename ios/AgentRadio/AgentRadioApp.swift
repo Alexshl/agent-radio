@@ -12,6 +12,7 @@ struct AgentRadioApp: App {
         let store = RemoteStore(player: player)
         _store = StateObject(wrappedValue: store)
         let vr = VoiceReplyController()
+        Api.trace = { [weak player] in player?.log.add($0) }
         vr.api = { [weak store] in store?.currentApi }
         vr.pauseRadio = { [weak player] in
             guard let player, player.wantsPlaying else { return false }

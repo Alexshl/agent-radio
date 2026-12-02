@@ -255,6 +255,27 @@ private struct LevelsSection: View {
 private struct ReplaySection: View {
     @EnvironmentObject private var store: RemoteStore
     @EnvironmentObject private var vr: VoiceReplyController
+    @State private var more: [RadioInfo.Message]?
+    @State private var loadingMore = false
+
+    /// the latest message of every other session from the last 10 minutes that can still be answered
+    private func loadMore(skipping shown: [RadioInfo.Message]) {
+        guard let api = store.currentApi else { return }
+        loadingMore = true
+        Task {
+            defer { loadingMore = false }
+            guard let h = try? await api.history() else { return }
+            let since = Date().addingTimeInterval(-10 * 60)
+            var seen = Set(shown.map(\.session))
+            more = h.messages.filter { m in
+                guard m.canReply == true, let d = Self.date(m.createdAt), d >= since, !seen.contains(m.session) else { return false }
+                seen.insert(m.session)
+                return true
+            }
+        }
+    }
+
+    private static func date(_ s: String) -> Date? { iso.date(from: s) ?? ISO8601DateFormatter().date(from: s) }
 
     var body: some View {
         let messages = store.radio?.messages ?? []
@@ -281,7 +302,7 @@ private struct ReplaySection: View {
             if messages.isEmpty {
                 Text(verbatim: "Повідомлень ще немає").foregroundStyle(.secondary)
             }
-            ForEach(messages) { m in
+            ForEach(messages + (more ?? [])) { m in
               VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -305,6 +326,15 @@ private struct ReplaySection: View {
               .padding(.vertical, 2)
               // one full-width line between messages, none between a message and its reply button
               .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            }
+            if more == nil {
+                Button { loadMore(skipping: messages) } label: {
+                    HStack { Text(verbatim: "Інші сесії за 10 хв"); Spacer(); if loadingMore { ProgressView() } }
+                }
+            } else if more?.isEmpty == true {
+                Text(verbatim: "Інших сесій за 10 хв немає").foregroundStyle(.secondary)
+            } else {
+                Button { more = nil } label: { Text(verbatim: "Згорнути") }
             }
         } header: {
             Text(verbatim: "Повтор")

@@ -82,6 +82,8 @@ enum ApiError: Error { case unauthorized, http(Int), bad }
 
 /// Talks to /api/app/* with the session token the site handed to the app (see /api/auth/app-handoff).
 struct Api {
+    /// set by the app: diagnostic lines go to the in-app log (… → Журнал)
+    @MainActor static var trace: ((String) -> Void)?
     let origin: URL
     let token: String
 
@@ -125,6 +127,7 @@ struct Api {
             let (data, resp) = try await Self.session.data(for: req)
             guard let http = resp as? HTTPURLResponse else { throw ApiError.bad }
             if http.statusCode == 401 { throw ApiError.unauthorized }
+            await MainActor.run { Api.trace?("upload \(path): \(raw.0.count) B → HTTP \(http.statusCode) \(String(data: data.prefix(300), encoding: .utf8) ?? "")") }
             // the reply endpoint answers {status:'failed', error} with a 2xx or an error code with a JSON body
             if !(200..<300).contains(http.statusCode), (try? JSONDecoder().decode(T.self, from: data)) == nil { throw ApiError.http(http.statusCode) }
             return try JSONDecoder().decode(T.self, from: data)
@@ -151,6 +154,9 @@ struct Api {
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw ApiError.unauthorized }
         return try JSONDecoder().decode(R.self, from: data).token
     }
+
+    struct History: Decodable { let messages: [RadioInfo.Message] }
+    func history() async throws -> History { try await get("app/history") }
 
     func radio() async throws -> RadioInfo { try await get("app/radio") }
     func live() async throws -> LiveInfo { try await get("app/live") }
