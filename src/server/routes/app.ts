@@ -166,7 +166,7 @@ export function appRoutes(deps: FullDeps) {
       .from(messages)
       .where(and(eq(messages.userId, user.id), notReplay))
       .orderBy(desc(messages.createdAt))
-      .limit(3)
+      .limit(10)
       .all()
     return c.json({
       user: { name: user.name, email: user.email, role: user.role },

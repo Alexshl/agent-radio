@@ -68,6 +68,8 @@ export const lt: Strings = {
     panelAria: 'Dainos tekstas ir vertimas',
   },
   common: {
+    showMore: 'Rodyti daugiau',
+    showLess: 'Rodyti mažiau',
     loading: 'Įkeliama…',
     error: 'Nepavyko įvykdyti užklausos',
     retry: 'Bandyti dar kartą',
@@ -355,7 +357,7 @@ export const lt: Strings = {
       reply: 'Atsakyti balsu',
       recording: 'Vyksta įrašymas · bakstelėkite, kad baigtumėte',
       stopAria: 'Baigti įrašymą',
-      limit: 'iki 2:00 · radijas toliau groja',
+      limit: 'iki 2:00 · radijas pristabdytas',
       cancel: 'Atšaukti',
       transcribing: 'Atpažįstu…',
       waiting: 'Laukia sesijos',

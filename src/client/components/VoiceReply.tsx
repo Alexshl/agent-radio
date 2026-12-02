@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, del, get, patch, post } from '../api/client'
 import { errorText, S } from '../i18n'
 import { fmtTime } from '../lib/format'
-import { fmtTimer, MAX_REPLY_SEC, pickMime, replyExt } from '../lib/voice-reply'
+import { createRecordingPause, fmtTimer, MAX_REPLY_SEC, pickMime, replyExt } from '../lib/voice-reply'
+import { usePlayer } from './Player'
 import { useErrorToast } from './ui'
 
 interface ReplyView {
@@ -64,6 +65,10 @@ export function VoiceReply({
   setActiveId: (id: string | null) => void
 }) {
   const fail = useErrorToast()
+  const player = usePlayer()
+  const playerRef = useRef(player)
+  playerRef.current = player
+  const radioPause = useRef(createRecordingPause(() => playerRef.current))
   const [phase, setPhase] = useState<Phase>({ k: 'idle' })
   const [elapsed, setElapsed] = useState(0)
   const [levels, setLevels] = useState<number[]>(() => Array(BARS).fill(4))
@@ -81,6 +86,7 @@ export function VoiceReply({
     const r = rec.current
     if (!r) return
     rec.current = null
+    radioPause.current.resume()
     for (const t of r.timers) clearInterval(t)
     for (const t of r.stream.getTracks()) t.stop()
     setTimeout(() => void r.ctx.close().catch(() => {}), 300)
@@ -205,6 +211,7 @@ export function VoiceReply({
         if (s >= MAX_REPLY_SEC) stop()
       }, 250),
     )
+    radioPause.current.pause()
     beep(ctx, 880)
     vibrate(30)
     recorder.start()

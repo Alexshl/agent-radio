@@ -68,6 +68,8 @@ export const sv: Strings = {
     panelAria: 'Låttext och översättning',
   },
   common: {
+    showMore: 'Visa fler',
+    showLess: 'Visa färre',
     loading: 'Laddar…',
     error: 'Begäran misslyckades',
     retry: 'Försök igen',
@@ -354,7 +356,7 @@ export const sv: Strings = {
       reply: 'Svara med röst',
       recording: 'Spelar in · tryck för att avsluta',
       stopAria: 'Avsluta inspelningen',
-      limit: 'upp till 2:00 · radion fortsätter spela',
+      limit: 'upp till 2:00 · radion är pausad',
       cancel: 'Avbryt',
       transcribing: 'Tolkar…',
       waiting: 'Väntar på sessionen',

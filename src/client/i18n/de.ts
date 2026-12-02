@@ -68,6 +68,8 @@ export const de: Strings = {
     panelAria: 'Liedtext und Übersetzung',
   },
   common: {
+    showMore: 'Mehr anzeigen',
+    showLess: 'Weniger anzeigen',
     loading: 'Wird geladen…',
     error: 'Die Anfrage ist fehlgeschlagen',
     retry: 'Erneut versuchen',
@@ -356,7 +358,7 @@ export const de: Strings = {
       reply: 'Per Sprache antworten',
       recording: 'Aufnahme läuft · zum Beenden tippen',
       stopAria: 'Aufnahme beenden',
-      limit: 'bis 2:00 · das Radio spielt weiter',
+      limit: 'bis 2:00 · das Radio pausiert',
       cancel: 'Abbrechen',
       transcribing: 'Wird erkannt…',
       waiting: 'Wartet auf die Sitzung',

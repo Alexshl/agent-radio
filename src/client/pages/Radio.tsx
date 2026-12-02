@@ -11,7 +11,7 @@ import { Qr } from '../components/Qr'
 import { ReplayButton, useReplay } from '../components/Replay'
 import { useToast } from '../components/Toast'
 import { VoiceReply } from '../components/VoiceReply'
-import { ErrorBox, Loading, PageHead, Seg, Switch, copyText, useErrorToast } from '../components/ui'
+import { ErrorBox, Loading, PageHead, Seg, Switch, copyText, useErrorToast, useRecent } from '../components/ui'
 import { LANGS, LANG_NAMES, S } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { langName } from '../lib/lang-name'
@@ -324,6 +324,7 @@ function SourceCard({ r }: { r: Radio }) {
 function Messages({ r }: { r: Radio }) {
   const qc = useQueryClient()
   const { isPlaying, busy, replay } = useReplay(() => qc.invalidateQueries({ queryKey: ['radio'] }))
+  const recent = useRecent(r.messages)
   return (
     <section className="card">
       <div className="card-h" style={{ justifyContent: 'space-between' }}>
@@ -338,7 +339,7 @@ function Messages({ r }: { r: Radio }) {
             {S.radio.noMessagesYet}
           </div>
         )}
-        {r.messages.map((m, i) => (
+        {recent.shown.map((m, i) => (
           <div
             key={m.id}
             className="lrow"
@@ -347,7 +348,7 @@ function Messages({ r }: { r: Radio }) {
               gap: 12,
               alignItems: 'flex-start',
               padding: '12px 16px',
-              borderBottom: i < r.messages.length - 1 ? '1px solid var(--border)' : undefined,
+              borderBottom: i < recent.shown.length - 1 ? '1px solid var(--border)' : undefined,
             }}
           >
             <ReplayButton playing={isPlaying(m)} busy={busy === m.id} onClick={() => replay(m)} />
@@ -373,6 +374,7 @@ function Messages({ r }: { r: Radio }) {
             </span>
           </div>
         ))}
+        {recent.toggle}
       </div>
     </section>
   )
@@ -813,6 +815,7 @@ function NowCard({ r, live }: { r: Radio; live?: Live }) {
 
 function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boolean }) {
   const [replyActive, setReplyActive] = useState<string | null>(null)
+  const recent = useRecent(r.messages)
   const player = usePlayer()
   const listening = player.isPlaying(LIVE_KEY)
   const setSource = useSetSource()
@@ -895,7 +898,7 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
             {S.radio.noMessagesYet}
           </div>
         )}
-        {r.messages.map((m) => (
+        {recent.shown.map((m) => (
           <div className="m-msg" key={m.id}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="row between">
@@ -909,6 +912,7 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
             {m.canReply && <VoiceReply messageId={m.id} activeId={replyActive} setActiveId={setReplyActive} />}
           </div>
         ))}
+        {recent.toggle}
       </section>
       <div id="m-settings" className="lbl" style={{ scrollMarginTop: 64 }}>
         {S.radio.mobileSettings}

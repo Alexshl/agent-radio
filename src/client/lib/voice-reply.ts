@@ -22,3 +22,31 @@ export function fmtTimer(sec: number): string {
   const s = Math.max(0, Math.floor(sec))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
+
+export interface PausablePlayer {
+  current: unknown
+  playing: boolean
+  loading: boolean
+  pause: () => void
+  resume: () => void
+}
+
+// The radio is paused while a voice reply is recorded and comes back afterwards, only if it was playing (or starting) before.
+// `get` returns the freshest player state; nothing happens when no source is loaded.
+export function createRecordingPause(get: () => PausablePlayer) {
+  let paused = false
+  return {
+    pause() {
+      if (paused) return
+      const p = get()
+      if (!p.current || !(p.playing || p.loading)) return
+      paused = true
+      p.pause()
+    },
+    resume() {
+      if (!paused) return
+      paused = false
+      get().resume()
+    },
+  }
+}

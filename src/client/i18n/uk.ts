@@ -65,6 +65,8 @@ export const uk: Strings = {
     panelAria: 'Текст пісні та переклад',
   },
   common: {
+    showMore: 'Показати ще',
+    showLess: 'Згорнути',
     loading: 'Завантаження…',
     error: 'Не вдалося виконати запит',
     retry: 'Повторити',
@@ -352,7 +354,7 @@ export const uk: Strings = {
       reply: 'Відповісти голосом',
       recording: 'Іде запис · натисніть, щоб закінчити',
       stopAria: 'Закінчити запис',
-      limit: 'до 2:00 · радіо продовжує грати',
+      limit: 'до 2:00 · радіо на паузі',
       cancel: 'Скасувати',
       transcribing: 'Розпізнаю…',
       waiting: 'Чекає на сесію',

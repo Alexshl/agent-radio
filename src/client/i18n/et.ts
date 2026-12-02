@@ -68,6 +68,8 @@ export const et: Strings = {
     panelAria: 'Loo tekst ja tõlge',
   },
   common: {
+    showMore: 'Näita rohkem',
+    showLess: 'Näita vähem',
     loading: 'Laadimine…',
     error: 'Päringut ei õnnestunud täita',
     retry: 'Proovi uuesti',
@@ -354,7 +356,7 @@ export const et: Strings = {
       reply: 'Vasta häälega',
       recording: 'Salvestan · lõpetamiseks puuduta',
       stopAria: 'Lõpeta salvestus',
-      limit: 'kuni 2:00 · raadio mängib edasi',
+      limit: 'kuni 2:00 · raadio on pausil',
       cancel: 'Tühista',
       transcribing: 'Tuvastan…',
       waiting: 'Ootab sessiooni',

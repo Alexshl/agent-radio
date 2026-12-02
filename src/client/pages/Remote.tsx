@@ -20,7 +20,7 @@ import { useLive, useRadio } from '../api/hooks'
 import type { Live, Radio, ReplayResult, Source } from '../api/types'
 import { LIVE_KEY, usePlayer } from '../components/Player'
 import { VoiceReply } from '../components/VoiceReply'
-import { ErrorBox, Loading, Seg, Switch, useErrorToast } from '../components/ui'
+import { ErrorBox, Loading, Seg, Switch, useErrorToast, useRecent } from '../components/ui'
 import { S } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { fmtTime } from '../lib/format'
@@ -207,6 +207,7 @@ function ReplaySection({ r }: { r: Radio }) {
     onSettled: () => setPending(null),
   })
   const none = r.messages.length === 0
+  const recent = useRecent(r.messages)
   const counts = [1, 2, 3] as const
   return (
     <section className="stack" style={{ gap: 10 }}>
@@ -236,7 +237,7 @@ function ReplaySection({ r }: { r: Radio }) {
             {S.remote.noMessages}
           </div>
         )}
-        {r.messages.map((m) => (
+        {recent.shown.map((m) => (
           <div className="rc-msg" key={m.id}>
             <div className="rc-msg-body">
               <div className="rc-msg-head">
@@ -261,6 +262,7 @@ function ReplaySection({ r }: { r: Radio }) {
             {m.canReply && <VoiceReply messageId={m.id} activeId={replyActive} setActiveId={setReplyActive} />}
           </div>
         ))}
+        {recent.toggle}
       </div>
     </section>
   )

@@ -68,6 +68,8 @@ export const lv: Strings = {
     panelAria: 'Dziesmas teksts un tulkojums',
   },
   common: {
+    showMore: 'Rādīt vairāk',
+    showLess: 'Rādīt mazāk',
     loading: 'Ielāde…',
     error: 'Pieprasījumu neizdevās izpildīt',
     retry: 'Mēģināt vēlreiz',
@@ -355,7 +357,7 @@ export const lv: Strings = {
       reply: 'Atbildēt ar balsi',
       recording: 'Notiek ieraksts · pieskarieties, lai beigtu',
       stopAria: 'Beigt ierakstu',
-      limit: 'līdz 2:00 · radio turpina skanēt',
+      limit: 'līdz 2:00 · radio ir pauzē',
       cancel: 'Atcelt',
       transcribing: 'Atpazīstu…',
       waiting: 'Gaida sesiju',

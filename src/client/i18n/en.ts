@@ -66,6 +66,8 @@ export const en: Strings = {
     panelAria: 'Song lyrics and translation',
   },
   common: {
+    showMore: 'Show more',
+    showLess: 'Show less',
     loading: 'Loading…',
     error: 'The request failed',
     retry: 'Retry',
@@ -352,7 +354,7 @@ export const en: Strings = {
       reply: 'Reply by voice',
       recording: 'Recording · tap to finish',
       stopAria: 'Stop recording',
-      limit: 'up to 2:00 · radio keeps playing',
+      limit: 'up to 2:00 · radio paused',
       cancel: 'Cancel',
       transcribing: 'Transcribing…',
       waiting: 'Waiting for session',

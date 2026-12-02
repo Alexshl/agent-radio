@@ -103,6 +103,17 @@ describe('POST /api/app/history/replay', () => {
     expect(radio.messages.every((m) => m.note === null)).toBe(true)
   })
 
+  it('the radio endpoint returns the last 10 messages, newest first', async () => {
+    const t = setup()
+    const { user } = await addUser(t, 'a@x.io')
+    const cookie = await login(t, 'a@x.io')
+    for (let i = 0; i < 12; i++) addMsg(t, user.id, { text: `m${i}`, minutesAgo: 100 - i })
+    const radio = (await (await t.req('/api/app/radio', { cookie })).json()) as { messages: { text: string }[] }
+    expect(radio.messages).toHaveLength(10)
+    expect(radio.messages[0]?.text).toBe('m11')
+    expect(radio.messages[9]?.text).toBe('m2')
+  })
+
   it('synthesizes a message without a clip first and stores the clip on the original', async () => {
     const t = setup()
     const { user } = await addUser(t, 'a@x.io')

@@ -1,4 +1,5 @@
 import type { KeyboardEvent, ReactNode } from 'react'
+import { useState } from 'react'
 import { useToast } from './Toast'
 import { ApiError } from '../api/client'
 import { errorText, S } from '../i18n'
@@ -121,4 +122,25 @@ export function PageHead({ title, sub, actions }: { title: string; sub?: ReactNo
       {actions}
     </div>
   )
+}
+
+export const RECENT_SHOWN = 3
+
+// "Recent messages": the first RECENT_SHOWN, the rest (the server sends up to 10) behind a toggle. The state is per list (per page).
+export function useRecent<T>(items: T[]) {
+  const [open, setOpen] = useState(false)
+  const shown = open ? items : items.slice(0, RECENT_SHOWN)
+  const toggle =
+    items.length > RECENT_SHOWN ? (
+      <button
+        type="button"
+        className="btn ghost"
+        style={{ width: '100%', borderRadius: 0 }}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {open ? S.common.showLess : S.common.showMore}
+      </button>
+    ) : null
+  return { shown, toggle }
 }
