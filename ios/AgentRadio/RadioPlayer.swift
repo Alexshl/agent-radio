@@ -210,6 +210,8 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     private func activateSession() throws {
         let session = AVAudioSession.sharedInstance()
+        // a voice reply is being recorded: keep the recording category, the radio plays through it
+        if ReplyAudio.recording { try session.setActive(true); return }
         try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try session.setActive(true)
     }

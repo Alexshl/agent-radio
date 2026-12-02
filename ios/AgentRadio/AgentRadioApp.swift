@@ -4,11 +4,16 @@ import SwiftUI
 struct AgentRadioApp: App {
     @StateObject private var radio: RadioPlayer
     @StateObject private var store: RemoteStore
+    @StateObject private var reply: VoiceReplyController
 
     init() {
         let player = RadioPlayer()
         _radio = StateObject(wrappedValue: player)
-        _store = StateObject(wrappedValue: RemoteStore(player: player))
+        let store = RemoteStore(player: player)
+        _store = StateObject(wrappedValue: store)
+        let vr = VoiceReplyController()
+        vr.api = { [weak store] in store?.currentApi }
+        _reply = StateObject(wrappedValue: vr)
     }
 
     var body: some Scene {
@@ -16,6 +21,7 @@ struct AgentRadioApp: App {
             RemoteView()
                 .environmentObject(radio)
                 .environmentObject(store)
+                .environmentObject(reply)
         }
     }
 }
