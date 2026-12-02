@@ -254,6 +254,7 @@ private struct LevelsSection: View {
 
 private struct ReplaySection: View {
     @EnvironmentObject private var store: RemoteStore
+    @EnvironmentObject private var vr: VoiceReplyController
 
     var body: some View {
         let messages = store.radio?.messages ?? []
@@ -273,6 +274,10 @@ private struct ReplaySection: View {
             }
             .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
+            // a reply in progress stays on screen even when newer messages pushed its message out of the list
+            if let mid = vr.messageId, vr.phase != .idle, !messages.contains(where: { $0.id == mid }) {
+                VoiceReplyView(messageId: mid)
+            }
             if messages.isEmpty {
                 Text(verbatim: "Повідомлень ще немає").foregroundStyle(.secondary)
             }

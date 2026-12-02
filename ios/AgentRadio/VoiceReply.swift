@@ -65,7 +65,8 @@ final class VoiceReplyController: ObservableObject {
     private let T = ReplyText.current
 
     var busy: Bool {
-        switch phase { case .idle, .delivered, .waiting: return false; default: return true }
+        // only a live recording or an upload blocks the other messages; a draft left on a message that scrolled out of the list must not lock them
+        switch phase { case .recording, .transcribing: return true; default: return false }
     }
 
     func start(for id: String) {
