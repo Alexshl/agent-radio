@@ -300,7 +300,7 @@ private struct ReplaySection: View {
             if messages.isEmpty {
                 Text(verbatim: "Повідомлень ще немає").foregroundStyle(.secondary)
             }
-            ForEach(messages + (more ?? [])) { m in
+            ForEach(more == nil ? Array(messages.prefix(3)) : messages + (more ?? [])) { m in
               VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -325,12 +325,13 @@ private struct ReplaySection: View {
               // one full-width line between messages, none between a message and its reply button
               .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
             }
+            // three by default; "show more" opens the last ten plus the other sessions of the last 10 minutes
             if more == nil {
-                Button { loadMore(skipping: messages) } label: {
-                    HStack { Text(verbatim: "Інші сесії за 10 хв"); Spacer(); if loadingMore { ProgressView() } }
+                if messages.count > 3 || messages.contains(where: { $0.canReply == true }) {
+                    Button { loadMore(skipping: messages) } label: {
+                        HStack { Text(verbatim: "Показати ще"); Spacer(); if loadingMore { ProgressView() } }
+                    }
                 }
-            } else if more?.isEmpty == true {
-                Text(verbatim: "Інших сесій за 10 хв немає").foregroundStyle(.secondary)
             } else {
                 Button { more = nil } label: { Text(verbatim: "Згорнути") }
             }
