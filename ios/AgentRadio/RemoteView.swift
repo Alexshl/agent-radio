@@ -173,6 +173,15 @@ private struct NowSection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let on = store.radio?.settings?.waitVoiceReply {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(isOn: Binding(get: { store.waitVoice ?? on }, set: { store.setWaitVoice($0) })) {
+                        Label { Text(verbatim: "Чекати голосову відповідь") } icon: { Image(systemName: "mic.badge.plus") }
+                    }
+                    Text(verbatim: "Перед питанням сесія чекає до 2 хвилин твоєї відповіді голосом")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack(spacing: 16) {
                 Button { radio.toggle(); Task { await store.refresh() } } label: {
                     ZStack {

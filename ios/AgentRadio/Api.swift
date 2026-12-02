@@ -52,7 +52,9 @@ struct RadioInfo: Decodable {
         let host: String?
         let canReply: Bool?
     }
+    struct Settings: Decodable { let waitVoiceReply: Bool? }
     let station: Station
+    let settings: Settings?
     let presets: [Preset]
     let playlists: [Playlist]
     let messages: [Message]
@@ -163,6 +165,11 @@ struct Api {
     func folders() async throws -> FoldersInfo { try await get("app/library/folders") }
 
     func setSource(_ s: Source) async throws { _ = try await request("PUT", "app/station/source", body: s) }
+
+    func setWaitVoice(_ on: Bool) async throws {
+        struct B: Encodable { let waitVoiceReply: Bool }
+        _ = try await request("PATCH", "app/settings", body: B(waitVoiceReply: on))
+    }
 
     func setMusic(_ on: Bool) async throws {
         struct B: Encodable { let musicOn: Bool }

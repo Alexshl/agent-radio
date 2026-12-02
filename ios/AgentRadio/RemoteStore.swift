@@ -17,6 +17,7 @@ final class RemoteStore: NSObject, ObservableObject {
     @Published private(set) var signingIn = false
     /// optimistic value of the music switch while the server catches up
     @Published private(set) var musicOn: Bool?
+    @Published private(set) var waitVoice: Bool?
 
     private static let originKey = "server-host"
     private static let tokenAccount = "app-session"
@@ -172,6 +173,16 @@ final class RemoteStore: NSObject, ObservableObject {
             do { try await api.setSource(s) } catch { handle(error); notice = "Не вдалося перемкнути" }
             await refresh()
             busy = nil
+        }
+    }
+
+    func setWaitVoice(_ on: Bool) {
+        guard let api else { return }
+        waitVoice = on
+        Task {
+            do { try await api.setWaitVoice(on) } catch { handle(error); notice = "Не вдалося змінити налаштування" }
+            await refresh()
+            waitVoice = nil
         }
     }
 
