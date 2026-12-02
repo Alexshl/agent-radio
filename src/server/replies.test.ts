@@ -39,6 +39,16 @@ async function ready(stt = fakeStt()) {
   return { t, token, user, cookie, stt }
 }
 
+const send = (t: T, cookie: string, rid: string, json?: { text: string }) =>
+  t.req(`/api/app/replies/${rid}/send`, { method: 'POST', cookie, ...(json ? { json } : { json: {} }) })
+
+// dictate + press Send: the reply is 'new' and the session can fetch it
+async function dictated(t: T, cookie: string, messageId: string) {
+  const rid = ((await (await dictate(t, cookie, messageId)).json()) as { id: string }).id
+  expect((await send(t, cookie, rid)).status).toBe(200)
+  return rid
+}
+
 const get = (t: T, token: string, qs: string) => t.req(`/api/replies?${qs}`, { headers: bearer(token) })
 
 describe('claude_session on messages', () => {
@@ -87,13 +97,13 @@ describe('voice reply from the browser', () => {
     const res = await dictate(t, cookie, id)
     expect(res.status).toBe(200)
     const body = (await res.json()) as { id: string; status: string; text: string }
-    expect(body).toMatchObject({ status: 'new', text: 'привіт світ' })
+    expect(body).toMatchObject({ status: 'draft', text: 'привіт світ' })
     expect(stt.transcribe).toHaveBeenCalledTimes(1)
     expect(existsSync(join(t.config.dataDir, 'replies', `${body.id}.webm`))).toBe(true)
     const list = await t.req(`/api/app/messages/${id}/replies`, { cookie })
     const j = (await list.json()) as { replies: { id: string; status: string; text: string; deliveredAt: string | null }[] }
     expect(j.replies).toHaveLength(1)
-    expect(j.replies[0]).toMatchObject({ id: body.id, status: 'new', text: 'привіт світ', deliveredAt: null })
+    expect(j.replies[0]).toMatchObject({ id: body.id, status: 'draft', text: 'привіт світ', deliveredAt: null })
   })
 
   it('keeps the audio on a failure and a retry fixes it', async () => {
@@ -110,7 +120,7 @@ describe('voice reply from the browser', () => {
     expect(existsSync(join(t.config.dataDir, 'replies', `${first.id}.webm`))).toBe(true)
     fail = false
     const retry = await t.req(`/api/app/replies/${first.id}/retry`, { method: 'POST', cookie })
-    expect(await retry.json()).toMatchObject({ status: 'new', text: 'second try' })
+    expect(await retry.json()).toMatchObject({ status: 'draft', text: 'second try' })
     expect(stt.transcribe).toHaveBeenCalledTimes(2)
     // a good reply cannot be retried
     expect((await t.req(`/api/app/replies/${first.id}/retry`, { method: 'POST', cookie })).status).toBe(409)
@@ -122,21 +132,40 @@ describe('voice reply from the browser', () => {
     expect(await (await dictate(t, cookie, id)).json()).toMatchObject({ status: 'failed' })
   })
 
-  it('edit and cancel work only while the reply is new', async () => {
+  it('a draft is not delivered until Send; edit and cancel work before delivery', async () => {
     const { t, token, cookie } = await ready()
     const id = await say(t, token)
     const rid = ((await (await dictate(t, cookie, id)).json()) as { id: string }).id
+    // the draft is invisible to the agent
+    expect(((await (await get(t, token, `session=${SID}`)).json()) as { replies: unknown[] }).replies).toEqual([])
     const patch = await t.req(`/api/app/replies/${rid}`, { method: 'PATCH', json: { text: 'fixed' }, cookie })
-    expect(await patch.json()).toMatchObject({ status: 'new', text: 'fixed' })
+    expect(await patch.json()).toMatchObject({ status: 'draft', text: 'fixed' })
+    const sent = await send(t, cookie, rid, { text: 'fixed again' })
+    expect(await sent.json()).toMatchObject({ status: 'new', text: 'fixed again' })
+    // 'new' can still be edited, but not sent twice
+    expect(await (await t.req(`/api/app/replies/${rid}`, { method: 'PATCH', json: { text: 'fixed 3' }, cookie })).json()).toMatchObject({
+      status: 'new',
+    })
+    expect((await send(t, cookie, rid)).status).toBe(409)
     const got = await get(t, token, `session=${SID}`)
-    expect(((await got.json()) as { replies: { text: string }[] }).replies[0]?.text).toBe('fixed')
+    expect(((await got.json()) as { replies: { text: string }[] }).replies[0]?.text).toBe('fixed 3')
     expect((await t.req(`/api/app/replies/${rid}`, { method: 'PATCH', json: { text: 'late' }, cookie })).status).toBe(409)
     expect((await t.req(`/api/app/replies/${rid}`, { method: 'DELETE', cookie })).status).toBe(409)
 
+    // cancel: a draft, a sent ('new') reply and a failed one
     const rid2 = ((await (await dictate(t, cookie, id)).json()) as { id: string }).id
-    const del = await t.req(`/api/app/replies/${rid2}`, { method: 'DELETE', cookie })
-    expect(await del.json()).toMatchObject({ status: 'cancelled' })
+    expect(await (await t.req(`/api/app/replies/${rid2}`, { method: 'DELETE', cookie })).json()).toMatchObject({ status: 'cancelled' })
+    expect((await send(t, cookie, rid2)).status).toBe(409)
+    const rid3 = await dictated(t, cookie, id)
+    expect(await (await t.req(`/api/app/replies/${rid3}`, { method: 'DELETE', cookie })).json()).toMatchObject({ status: 'cancelled' })
     expect(((await (await get(t, token, `session=${SID}`)).json()) as { replies: unknown[] }).replies).toEqual([])
+  })
+
+  it('a failed reply can be cancelled', async () => {
+    const { t, token, cookie } = await ready(fakeStt(async () => ''))
+    const id = await say(t, token)
+    const rid = ((await (await dictate(t, cookie, id)).json()) as { id: string }).id
+    expect(await (await t.req(`/api/app/replies/${rid}`, { method: 'DELETE', cookie })).json()).toMatchObject({ status: 'cancelled' })
   })
 
   it('refuses messages without a Claude session, foreign messages and a missing STT', async () => {
@@ -152,6 +181,7 @@ describe('voice reply from the browser', () => {
     const rid = ((await (await dictate(t, cookie, id)).json()) as { id: string }).id
     expect((await t.req(`/api/app/replies/${rid}`, { method: 'PATCH', json: { text: 'x' }, cookie: other })).status).toBe(404)
     expect((await t.req(`/api/app/replies/${rid}`, { method: 'DELETE', cookie: other })).status).toBe(404)
+    expect((await send(t, other, rid)).status).toBe(404)
     expect((await t.req(`/api/app/replies/${rid}/retry`, { method: 'POST', cookie: other })).status).toBe(404)
     expect((await t.req(`/api/app/messages/${id}/replies`, { cookie: other })).status).toBe(404)
     // the agent of another user does not see it either
@@ -183,7 +213,7 @@ describe('GET /api/replies', () => {
   it('returns a reply once, with the text of the message it answers', async () => {
     const { t, token, cookie } = await ready()
     const id = await say(t, token)
-    await dictate(t, cookie, id)
+    await dictated(t, cookie, id)
     const first = (await (await get(t, token, `session=${SID}&wait=5`)).json()) as {
       replies: { text: string; messageText: string; createdAt: string }[]
     }
@@ -202,7 +232,9 @@ describe('GET /api/replies', () => {
     const id = await say(t, token)
     const pending = get(t, token, `session=${SID}&wait=30`)
     await new Promise((r) => setTimeout(r, 50))
-    await dictate(t, cookie, id)
+    // a draft does not wake the poll, Send does
+    const rid = ((await (await dictate(t, cookie, id)).json()) as { id: string }).id
+    await send(t, cookie, rid)
     const res = await pending
     expect(((await res.json()) as { replies: { text: string }[] }).replies[0]?.text).toBe('привіт світ')
   })
@@ -253,12 +285,15 @@ describe('cleanup of replies', () => {
     const { t, token, cookie } = await ready()
     const id = await say(t, token)
     const mk = async () => ((await (await dictate(t, cookie, id)).json()) as { id: string }).id
-    const [a, b, c] = [await mk(), await mk(), await mk()]
+    const [a, b, c, d] = [await mk(), await mk(), await mk(), await mk()]
+    await send(t, cookie, a)
+    await send(t, cookie, c)
     const dir = join(t.config.dataDir, 'replies')
     mkdirSync(dir, { recursive: true })
     const set = t.db.$client.prepare('update replies set created_at = ? where id = ?')
     set.run(new Date(Date.now() - 25 * HOUR).toISOString(), a)
     set.run(new Date(Date.now() - 8 * 24 * HOUR).toISOString(), b)
+    set.run(new Date(Date.now() - 25 * HOUR).toISOString(), d)
     cleanup(t.db, t.config)
     const st = (rid: string) =>
       t.db.$client.prepare('select status, audio_path from replies where id = ?').get(rid) as { status: string; audio_path: string | null }
@@ -268,6 +303,8 @@ describe('cleanup of replies', () => {
     expect(existsSync(join(dir, `${b}.webm`))).toBe(false)
     expect(existsSync(join(dir, `${a}.webm`))).toBe(true)
     expect(st(c).status).toBe('new')
+    // an old draft expires too
+    expect(st(d).status).toBe('expired')
     // an expired reply is no longer delivered
     const got = (await (await get(t, token, `session=${SID}`)).json()) as { replies: { id: string }[] }
     expect(got.replies.map((r) => r.id)).toEqual([c])

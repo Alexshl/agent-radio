@@ -10,6 +10,7 @@ import { LIVE_KEY, usePlayer } from '../components/Player'
 import { Qr } from '../components/Qr'
 import { ReplayButton, useReplay } from '../components/Replay'
 import { useToast } from '../components/Toast'
+import { VoiceReply } from '../components/VoiceReply'
 import { ErrorBox, Loading, PageHead, Seg, Switch, copyText, useErrorToast } from '../components/ui'
 import { LANGS, LANG_NAMES, S } from '../i18n'
 import { Shell } from '../layouts/Shell'
@@ -811,6 +812,7 @@ function NowCard({ r, live }: { r: Radio; live?: Live }) {
 }
 
 function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boolean }) {
+  const [replyActive, setReplyActive] = useState<string | null>(null)
   const player = usePlayer()
   const listening = player.isPlaying(LIVE_KEY)
   const setSource = useSetSource()
@@ -904,6 +906,7 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
               </div>
               <div style={{ fontSize: 13, marginTop: 2 }}>{m.text}</div>
             </div>
+            {m.canReply && <VoiceReply messageId={m.id} activeId={replyActive} setActiveId={setReplyActive} />}
           </div>
         ))}
       </section>

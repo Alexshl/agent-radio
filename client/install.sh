@@ -143,6 +143,13 @@ for event, matcher, mode, timeout in (
         print("hook:    unexpected hooks.%s in %s, left untouched" % (event, path))
         sys.exit(1)
     if has(entries, cmd):
+        # the question hook waits for the reply up to ~2 minutes: an older, lower timeout is raised
+        if mode == "question":
+            for e in entries:
+                for h in (e.get("hooks") or []) if isinstance(e, dict) else []:
+                    if isinstance(h, dict) and h.get("command") == cmd and not (isinstance(h.get("timeout"), (int, float)) and h["timeout"] >= timeout):
+                        h["timeout"] = timeout
+                        changed = True
         continue
     entry = {"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]}
     if matcher:

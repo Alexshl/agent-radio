@@ -43,6 +43,7 @@ export interface HistoryMessage {
   durationSec: number | null
   hasClip: boolean
   note: string | null
+  canReply?: boolean
   createdAt: string
 }
 export interface Radio {

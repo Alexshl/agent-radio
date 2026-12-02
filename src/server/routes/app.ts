@@ -1,7 +1,7 @@
 // The signed-in user's API (cookie session): /api/app/*
 import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { extname, join } from 'node:path'
-import { and, desc, eq, gte } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { messages, presets, replies, stations, tracks, users } from '../db/schema'
@@ -22,7 +22,7 @@ import { getSetting } from '../lib/settings'
 import { createPlaylist, deletePlaylist, getPlaylist, listPlaylists, playlistBody, updatePlaylist } from '../playlists'
 import { applyLearnMode, closeOpenPlays, learnAvailable, learnView, setSkip } from '../learn/plays'
 import { learnArchive, learnNow, learnSong } from '../learn/view'
-import { replyView, transcribeReply } from '../replies'
+import { emitReply, replyView, transcribeReply } from '../replies'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, notReplay, spokenText } from '../say'
@@ -622,7 +622,7 @@ export function appRoutes(deps: FullDeps) {
     const upd = db
       .update(replies)
       .set({ text: parsed.data.text })
-      .where(and(eq(replies.id, row.id), eq(replies.status, 'new')))
+      .where(and(eq(replies.id, row.id), inArray(replies.status, ['draft', 'new'])))
       .returning()
       .get()
     if (!upd) throw new HttpError(409, 'not_editable', 'The reply is not waiting any more')
@@ -634,10 +634,26 @@ export function appRoutes(deps: FullDeps) {
     const upd = db
       .update(replies)
       .set({ status: 'cancelled' })
-      .where(and(eq(replies.id, row.id), eq(replies.status, 'new')))
+      .where(and(eq(replies.id, row.id), inArray(replies.status, ['draft', 'new', 'failed'])))
       .returning()
       .get()
     if (!upd) throw new HttpError(409, 'not_cancellable', 'The reply is not waiting any more')
+    return c.json(replyView(upd))
+  })
+
+  // the owner reviewed the draft: optional edited text, then it becomes 'new' and the session's long poll wakes
+  r.post('/replies/:id/send', async (c) => {
+    const row = ownReply(c.get('user').id, c.req.param('id'))
+    const parsed = z.object({ text: z.string().trim().min(1).max(4000).optional() }).safeParse(await c.req.json().catch(() => ({})))
+    if (!parsed.success) throw badRequest('invalid_body', 'Expected {text?}')
+    const upd = db
+      .update(replies)
+      .set({ status: 'new', ...(parsed.data.text ? { text: parsed.data.text } : {}) })
+      .where(and(eq(replies.id, row.id), eq(replies.status, 'draft')))
+      .returning()
+      .get()
+    if (!upd) throw new HttpError(409, 'not_draft', 'Only a draft can be sent')
+    emitReply(upd.userId, upd.claudeSession)
     return c.json(replyView(upd))
   })
 

@@ -122,7 +122,7 @@ export const messages = sqliteTable(
 )
 
 // Voice replies to a Claude Code session: dictated in the browser, transcribed, fetched by a hook of that session (GET /api/replies).
-// transcribing | new (text ready, waiting for the session) | delivered | failed (transcription failed, the audio is kept for a retry) | expired | cancelled
+// transcribing | draft (transcribed, the owner has not pressed Send) | new (text ready, waiting for the session) | delivered | failed (transcription failed, the audio is kept for a retry) | expired | cancelled
 export const replies = sqliteTable(
   'replies',
   {

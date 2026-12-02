@@ -23,20 +23,19 @@ export function replyView(r: ReplyRow) {
   return { id: r.id, status: r.status, text: r.text, error: r.error, createdAt: r.createdAt, deliveredAt: r.deliveredAt }
 }
 
-// Transcribes the stored audio of a reply: 'new' with the text, or 'failed' with the reason (the audio stays for a retry).
+// Transcribes the stored audio of a reply: 'draft' with the text (the owner reviews it and presses Send), or 'failed' with the reason (the audio stays for a retry).
 export async function transcribeReply(db: Db, stt: Stt, reply: ReplyRow): Promise<ReplyRow> {
   db.update(replies).set({ status: 'transcribing', error: null }).where(eq(replies.id, reply.id)).run()
   let patch: Partial<ReplyRow>
   try {
     if (!reply.audioPath || !existsSync(reply.audioPath)) throw new Error('The audio is gone')
     const text = await stt.transcribe(reply.audioPath)
-    patch = text ? { status: 'new', text, error: null } : { status: 'failed', error: 'No speech recognized' }
+    patch = text ? { status: 'draft', text, error: null } : { status: 'failed', error: 'No speech recognized' }
   } catch (e) {
     console.error('transcription failed:', e instanceof Error ? e.message : e)
     patch = { status: 'failed', error: e instanceof Error ? e.message.slice(0, 300) : 'Transcription failed' }
   }
   const row = db.update(replies).set(patch).where(eq(replies.id, reply.id)).returning().get() ?? reply
-  if (row.status === 'new') emitReply(row.userId, row.claudeSession)
   return row
 }
 
@@ -94,11 +93,11 @@ export async function waitReplies(db: Db, userId: string, session: string, waitS
   })
 }
 
-// Hourly: a reply nobody fetched within a day is 'expired'; audio of replies older than 7 days is deleted.
+// Hourly: a draft or a reply nobody fetched within a day is 'expired'; audio of replies older than 7 days is deleted.
 export function cleanupReplies(db: Db, now = Date.now()) {
   db.update(replies)
     .set({ status: 'expired' })
-    .where(and(eq(replies.status, 'new'), lt(replies.createdAt, new Date(now - REPLY_NEW_TTL_MS).toISOString())))
+    .where(and(inArray(replies.status, ['new', 'draft']), lt(replies.createdAt, new Date(now - REPLY_NEW_TTL_MS).toISOString())))
     .run()
   const cutoff = new Date(now - REPLY_AUDIO_TTL_MS).toISOString()
   const old = db

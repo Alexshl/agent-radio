@@ -19,6 +19,7 @@ import { get, patch, post } from '../api/client'
 import { useLive, useRadio } from '../api/hooks'
 import type { Live, Radio, ReplayResult, Source } from '../api/types'
 import { LIVE_KEY, usePlayer } from '../components/Player'
+import { VoiceReply } from '../components/VoiceReply'
 import { ErrorBox, Loading, Seg, Switch, useErrorToast } from '../components/ui'
 import { S } from '../i18n'
 import { Shell } from '../layouts/Shell'
@@ -188,6 +189,7 @@ function ReplaySection({ r }: { r: Radio }) {
   const fail = useErrorToast()
   const [status, setStatus] = useState<{ text: string; warn: boolean } | null>(null)
   const [pending, setPending] = useState<string | null>(null)
+  const [replyActive, setReplyActive] = useState<string | null>(null)
   const send = useMutation({
     mutationFn: (b: { count: number } | { id: string }) => post<ReplayResult>('/app/history/replay', b),
     onMutate: (b) => {
@@ -256,6 +258,7 @@ function ReplaySection({ r }: { r: Radio }) {
                 <Play size={16} fill="currentColor" aria-hidden="true" />
               )}
             </button>
+            {m.canReply && <VoiceReply messageId={m.id} activeId={replyActive} setActiveId={setReplyActive} />}
           </div>
         ))}
       </div>
