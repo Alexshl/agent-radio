@@ -139,7 +139,9 @@ final class VoiceReplyController: ObservableObject {
 
     func stop() {
         guard recorder != nil else { return }
+        let secs = recorder?.currentTime ?? 0
         endRecording()
+        Api.trace?(String(format: "reply recorded %.1fs, %d B", secs, (try? Data(contentsOf: file).count) ?? -1))
         cue(start: false)
         upload()
     }
@@ -169,6 +171,7 @@ final class VoiceReplyController: ObservableObject {
                 let a: ReplyAnswer = try await api.call("POST", "app/messages/\(mid)/reply", raw: (body, "multipart/form-data; boundary=\(boundary)"))
                 if my == run { phase = from(a) }
             } catch {
+                Api.trace?("reply upload error: \(error)")
                 if my == run { phase = .failed(id: nil, error: T.sttError) }
             }
         }
