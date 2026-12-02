@@ -1,6 +1,6 @@
 // Voice replies to a Claude Code session: transcription of a dictated reply, and the inbox a hook of that session reads (GET /api/replies).
 import { EventEmitter } from 'node:events'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, statSync, rmSync } from 'node:fs'
 import { and, eq, inArray, isNotNull, lt } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { messages, replies } from './db/schema'
@@ -29,7 +29,9 @@ export async function transcribeReply(db: Db, stt: Stt, reply: ReplyRow): Promis
   let patch: Partial<ReplyRow>
   try {
     if (!reply.audioPath || !existsSync(reply.audioPath)) throw new Error('The audio is gone')
+    const t0 = Date.now()
     const text = await stt.transcribe(reply.audioPath)
+    console.log(`reply ${reply.id}: audio ${statSync(reply.audioPath).size} B, transcribed in ${Date.now() - t0} ms, ${text.length} chars`)
     patch = text ? { status: 'draft', text, error: null } : { status: 'failed', error: 'No speech recognized' }
   } catch (e) {
     console.error('transcription failed:', e instanceof Error ? e.message : e)

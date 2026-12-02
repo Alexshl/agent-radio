@@ -64,7 +64,10 @@ export function createApp(input: Deps & { fetchStream?: typeof fetch }) {
     limit(
       c.req.path === '/api/app/library/upload'
         ? (UPLOAD_MAX_MB + 4) * 1024 * 1024
-        : c.req.path.startsWith('/api/app/playlists')
+        : // a voice reply: one recording of up to 10 MB
+          /^\/api\/app\/messages\/[^/]+\/reply$/.test(c.req.path)
+          ? 11 * 1024 * 1024
+          : c.req.path.startsWith('/api/app/playlists')
           ? 1024 * 1024
           : 64 * 1024,
     )(c, next),
