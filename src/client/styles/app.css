@@ -1701,3 +1701,22 @@ button.rc-live.lag::after {
   padding-left: 10px;
   overflow-wrap: anywhere;
 }
+.lv-block {
+  min-width: 0;
+}
+.lv-row {
+  min-width: 0;
+}
+.lv-slider {
+  margin-top: 8px;
+  gap: 2px;
+}
+.lv-slider input[type="range"] {
+  min-height: 32px;
+}
+.lv-slider.off {
+  opacity: 0.45;
+}
+.lv-val {
+  font-size: 12.5px;
+}

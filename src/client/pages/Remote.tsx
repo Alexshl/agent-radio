@@ -26,7 +26,7 @@ import { Shell } from '../layouts/Shell'
 import { fmtTime } from '../lib/format'
 import { LAG_SHOW_S } from '../lib/player-controller'
 import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
-import { LevelSlider, MusicSwitch, VoiceWaitSwitch, useSetSource } from './Radio'
+import { LevelsBlock, useSetSource } from './Radio'
 
 type Tab = 'playlists' | 'folders' | 'stations'
 
@@ -118,11 +118,6 @@ function NowCard({ r, live }: { r: Radio; live?: Live }) {
   const info = sourceInfo(r)
   const track = live?.title ?? '—'
   const lag = listening && player.current?.kind === 'live' ? Math.round(player.lag) : 0
-  const save = useMutation({ mutationFn: (b: Record<string, unknown>) => patch('/app/settings', b) })
-  const qc = useQueryClient()
-  const fail = useErrorToast()
-  const saveLevel = (b: Record<string, unknown>) =>
-    save.mutate(b, { onSuccess: () => qc.invalidateQueries({ queryKey: ['radio'] }), onError: fail })
   return (
     <section className="card rc-now">
       <div className="rc-now-top">
@@ -163,22 +158,7 @@ function NowCard({ r, live }: { r: Radio; live?: Live }) {
       </div>
       <SkipButtons r={r} />
       <div className="stack rc-levels" style={{ gap: 12 }}>
-        <LevelSlider
-          id="rc-music-gain"
-          label={S.radio.musicLabel}
-          min={-30}
-          max={6}
-          value={r.station.musicGainDb}
-          onSave={(musicGainDb) => saveLevel({ musicGainDb })}
-        />
-        <LevelSlider
-          id="rc-voice-gain"
-          label={S.radio.voiceLevelLabel}
-          min={-12}
-          max={12}
-          value={r.station.voiceGainDb}
-          onSave={(voiceGainDb) => saveLevel({ voiceGainDb })}
-        />
+        <LevelsBlock r={r} idPrefix="rc" />
       </div>
     </section>
   )
@@ -447,12 +427,6 @@ export function Remote() {
             </Link>
           </header>
           <div className="rc-col-left">
-            <section className="card">
-              <div className="card-b stack" style={{ gap: 14 }}>
-                <MusicSwitch r={r} />
-                <VoiceWaitSwitch r={r} />
-              </div>
-            </section>
             <NowCard r={r} live={live.data} />
             <LearnQuick r={r} />
             <ReplaySection r={r} />

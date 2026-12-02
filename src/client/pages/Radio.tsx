@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, Copy, FolderOpen, Info, Mic, Music, Pause, Play, Radio as RadioIcon, Settings2, Volume2 } from 'lucide-react'
+import { BookOpen, Copy, FolderOpen, Info, Mic, Music, Pause, Play, Radio as RadioIcon, Settings2, Speech, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { get, patch, post, put } from '../api/client'
@@ -128,63 +128,79 @@ export function useSetSource() {
   })
 }
 
-// The "Music" switch: off = only the voice is on air; on = the chosen source plays again. Shared by the radio page and the remote.
-export function MusicSwitch({ r }: { r: Radio }) {
+// The Levels block: voice level, music (on/off switch + level) and conversation mode (wait for a voice reply). Shared by the radio page and the remote.
+export function LevelsBlock({ r, idPrefix }: { r: Radio; idPrefix: string }) {
   const qc = useQueryClient()
   const fail = useErrorToast()
   const save = useMutation({
-    mutationFn: (musicOn: boolean) => patch('/app/settings', { musicOn }),
+    mutationFn: (b: Record<string, unknown>) => patch('/app/settings', b),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['radio'] })
       qc.invalidateQueries({ queryKey: ['live'] })
     },
     onError: fail,
   })
-  const on = r.station.musicOn
+  const musicOn = r.station.musicOn
+  const icon = { size: 20, 'aria-hidden': true as const, style: { flex: 'none' as const, color: 'var(--brand-primary)' } }
+  const hint = { fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }
   return (
-    <div>
-      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
-        <Music size={20} aria-hidden="true" style={{ flex: 'none', color: 'var(--brand-primary)' }} />
-        <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.musicSwitch}</div>
-        <Switch on={on} disabled={save.isPending} label={S.remote.musicSwitch} onChange={(v) => save.mutate(v)} />
-      </div>
-      {!on && (
-        <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
-          {S.remote.musicOffHint}
+    <div className="stack lv-block" style={{ gap: 16 }}>
+      <div className="lv-row">
+        <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+          <Speech {...icon} />
+          <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.radio.voiceLevelLabel}</div>
         </div>
-      )}
-      {on && r.station.source.type === 'silence' && (
-        <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
-          {S.remote.musicPickSource}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// Conversation mode: before showing a question the Claude Code session waits for a voice reply (the hook reads it from the status).
-export function VoiceWaitSwitch({ r }: { r: Radio }) {
-  const qc = useQueryClient()
-  const fail = useErrorToast()
-  const save = useMutation({
-    mutationFn: (waitVoiceReply: boolean) => patch('/app/settings', { waitVoiceReply }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['radio'] }),
-    onError: fail,
-  })
-  return (
-    <div>
-      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
-        <Mic size={20} aria-hidden="true" style={{ flex: 'none', color: 'var(--brand-primary)' }} />
-        <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.waitVoiceSwitch}</div>
-        <Switch
-          on={r.settings.waitVoiceReply}
-          disabled={save.isPending}
-          label={S.remote.waitVoiceSwitch}
-          onChange={(v) => save.mutate(v)}
+        <LevelSlider
+          id={`${idPrefix}-voice-gain`}
+          label={S.radio.voiceLevelLabel}
+          under
+          min={-12}
+          max={12}
+          value={r.station.voiceGainDb}
+          onSave={(voiceGainDb) => save.mutate({ voiceGainDb })}
         />
       </div>
-      <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }}>
-        {S.remote.waitVoiceHint}
+      <div className="lv-row">
+        <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+          <Music {...icon} />
+          <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.musicSwitch}</div>
+          <Switch on={musicOn} disabled={save.isPending} label={S.remote.musicSwitch} onChange={(v) => save.mutate({ musicOn: v })} />
+        </div>
+        <LevelSlider
+          id={`${idPrefix}-music-gain`}
+          label={S.radio.musicLabel}
+          under
+          disabled={!musicOn}
+          min={-30}
+          max={6}
+          value={r.station.musicGainDb}
+          onSave={(musicGainDb) => save.mutate({ musicGainDb })}
+        />
+        {!musicOn && (
+          <div className="muted" style={hint}>
+            {S.remote.musicOffHint}
+          </div>
+        )}
+        {musicOn && r.station.source.type === 'silence' && (
+          <div className="muted" style={hint}>
+            {S.remote.musicPickSource}
+          </div>
+        )}
+      </div>
+      <div className="lv-row">
+        <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+          <Mic {...icon} />
+          <div style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{S.remote.waitVoiceSwitch}</div>
+          <Switch
+            on={r.settings.waitVoiceReply}
+            disabled={save.isPending}
+            label={S.remote.waitVoiceSwitch}
+            onChange={(v) => save.mutate({ waitVoiceReply: v })}
+          />
+        </div>
+        <div className="muted" style={hint}>
+          {S.remote.waitVoiceHint}
+        </div>
       </div>
     </div>
   )
@@ -236,8 +252,6 @@ function SourceCard({ r }: { r: Radio }) {
     <section className="card">
       <div className="card-h">{S.radio.musicTitle}</div>
       <div className="card-b stack" style={{ gap: 14 }}>
-        <MusicSwitch r={r} />
-        <VoiceWaitSwitch r={r} />
         <Seg value={tab} options={tabs} onChange={setTab} label={S.radio.sourceLabel} />
 
         {tab === 'stations' && (
@@ -504,6 +518,8 @@ export function LevelSlider({
   onSave,
   step = 1,
   format = fmtDb,
+  under,
+  disabled,
 }: {
   id: string
   label: string
@@ -513,6 +529,8 @@ export function LevelSlider({
   onSave: (v: number) => void
   step?: number
   format?: (v: number) => string
+  under?: boolean
+  disabled?: boolean
 }) {
   const [v, setV] = useState(value)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -527,6 +545,26 @@ export function LevelSlider({
     setV(n)
     if (timer.current) clearTimeout(timer.current)
     timer.current = setTimeout(() => onSave(n), 300)
+  }
+  if (under) {
+    return (
+      <div className={`field lv-slider${disabled ? ' off' : ''}`}>
+        <input
+          id={id}
+          type="range"
+          aria-label={label}
+          min={min}
+          max={max}
+          step={step}
+          value={v}
+          disabled={disabled}
+          onChange={(e) => change(Number(e.target.value))}
+        />
+        <span className="mono muted lv-val" aria-hidden="true">
+          {format(v)}
+        </span>
+      </div>
+    )
   }
   return (
     <div className="field">
@@ -639,22 +677,7 @@ function VoiceCard({ r }: { r: Radio }) {
               {S.radio.levelsReset}
             </button>
           </div>
-          <LevelSlider
-            id="ar-music-gain"
-            label={S.radio.musicLabel}
-            min={-30}
-            max={6}
-            value={r.station.musicGainDb}
-            onSave={(musicGainDb) => save.mutate({ musicGainDb })}
-          />
-          <LevelSlider
-            id="ar-voice-gain"
-            label={S.radio.voiceLevelLabel}
-            min={-12}
-            max={12}
-            value={r.station.voiceGainDb}
-            onSave={(voiceGainDb) => save.mutate({ voiceGainDb })}
-          />
+          <LevelsBlock r={r} idPrefix="ar" />
           <LevelSlider
             id="ar-duck"
             label={S.radio.duckLabel}
@@ -909,10 +932,6 @@ function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boole
       <LyricsPanel on={r.learn.mode && narrow} lang={r.learn.lang} />
 
       <div className="lbl">{S.radio.mobileMusic}</div>
-      <section className="card card-b stack" style={{ gap: 14 }}>
-        <MusicSwitch r={r} />
-        <VoiceWaitSwitch r={r} />
-      </section>
       <div className="m-chips">
         {chips.map((c) => (
           <button type="button" key={c.id} className={`m-chip${c.active ? ' on' : ''}`} onClick={() => setSource.mutate(c.source)}>
