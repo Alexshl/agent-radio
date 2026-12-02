@@ -32,6 +32,8 @@ final class RemoteStore: NSObject, ObservableObject {
         signedIn = origin != nil && Keychain.load(account: Self.tokenAccount) != nil
     }
 
+    var currentApi: Api? { api }
+
     private var api: Api? {
         guard let origin, let token = Keychain.load(account: Self.tokenAccount) else { return nil }
         return Api(origin: origin, token: token)

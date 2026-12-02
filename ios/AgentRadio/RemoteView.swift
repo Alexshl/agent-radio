@@ -295,6 +295,7 @@ private struct ReplaySection: View {
                     .frame(width: 32)
                 }
                 .padding(.vertical, 2)
+                if m.canReply == true { VoiceReplyView(messageId: m.id) }
             }
         } header: {
             Text(verbatim: "Повтор")

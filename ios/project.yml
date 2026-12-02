@@ -30,6 +30,7 @@ targets:
         CFBundleLocalizations: [uk, en]
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: "Голосова відповідь агенту: запис іде лише, поки ви натиснули «Відповісти голосом»."
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSAppTransportSecurity:

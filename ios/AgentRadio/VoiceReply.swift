@@ -1,0 +1,349 @@
+import AVFoundation
+import AudioToolbox
+import SwiftUI
+import UIKit
+
+/// Shared flag for RadioPlayer: while true the session stays in the recording category.
+enum ReplyAudio {
+    @MainActor static var recording = false
+}
+
+/// Strings of the reply block; same wording as remote.reply.* in the web locales.
+struct ReplyText {
+    let reply, recording, stop, limit, cancel, transcribing, waiting, waitHint, dontSend, send, rerecord,
+        delivered, sttError, sttErrorHint, retry, micDenied, draftHint: String
+
+    static let current: ReplyText = {
+        let lang = Locale.preferredLanguages.first.map { String($0.prefix(2)) } ?? "uk"
+        return all[lang] ?? all["en"]!
+    }()
+
+    static let all: [String: ReplyText] = [
+        "uk": .init(reply: "Відповісти голосом", recording: "Іде запис · натисніть, щоб закінчити", stop: "Закінчити запис", limit: "до 2:00 · радіо продовжує грати", cancel: "Скасувати", transcribing: "Розпізнаю…", waiting: "Чекає на сесію", waitHint: "Можна виправити текст, поки агент не забрав відповідь", dontSend: "Не надсилати", send: "Надіслати", rerecord: "Перезаписати", delivered: "Доставлено", sttError: "Не вдалося розпізнати мовлення", sttErrorHint: "Запис збережено, можна повторити розпізнавання", retry: "Повторити", micDenied: "Немає доступу до мікрофона — дозвольте в Параметрах", draftHint: "Перевірте текст і натисніть «Надіслати»"),
+        "ru": .init(reply: "Ответить голосом", recording: "Идёт запись · нажмите, чтобы закончить", stop: "Закончить запись", limit: "до 2:00 · радио продолжает играть", cancel: "Отмена", transcribing: "Распознаю…", waiting: "Ждёт сессию", waitHint: "Можно поправить текст, пока агент не взял ответ", dontSend: "Не отправлять", send: "Отправить", rerecord: "Перезаписать", delivered: "Доставлено", sttError: "Не удалось распознать речь", sttErrorHint: "Запись сохранена, можно повторить распознавание", retry: "Повторить", micDenied: "Нет доступа к микрофону — разрешите в Настройках", draftHint: "Проверьте текст и нажмите «Отправить»"),
+        "en": .init(reply: "Reply by voice", recording: "Recording · tap to finish", stop: "Stop recording", limit: "up to 2:00 · radio keeps playing", cancel: "Cancel", transcribing: "Transcribing…", waiting: "Waiting for session", waitHint: "You can edit the text until the agent picks it up", dontSend: "Don't send", send: "Send", rerecord: "Record again", delivered: "Delivered", sttError: "Couldn’t recognise speech", sttErrorHint: "Recording kept, you can try again", retry: "Try again", micDenied: "No microphone access — allow it in Settings", draftHint: "Check the text and press Send"),
+        "de": .init(reply: "Per Sprache antworten", recording: "Aufnahme läuft · zum Beenden tippen", stop: "Aufnahme beenden", limit: "bis 2:00 · das Radio spielt weiter", cancel: "Abbrechen", transcribing: "Wird erkannt…", waiting: "Wartet auf die Sitzung", waitHint: "Der Text lässt sich ändern, bis der Agent die Antwort abholt", dontSend: "Nicht senden", send: "Senden", rerecord: "Neu aufnehmen", delivered: "Zugestellt", sttError: "Sprache nicht erkannt", sttErrorHint: "Aufnahme gespeichert, die Erkennung lässt sich wiederholen", retry: "Erneut versuchen", micDenied: "Kein Zugriff auf das Mikrofon — in den Einstellungen erlauben", draftHint: "Text prüfen und auf Senden tippen"),
+        "sv": .init(reply: "Svara med röst", recording: "Spelar in · tryck för att avsluta", stop: "Avsluta inspelningen", limit: "upp till 2:00 · radion fortsätter spela", cancel: "Avbryt", transcribing: "Tolkar…", waiting: "Väntar på sessionen", waitHint: "Du kan ändra texten tills agenten har hämtat svaret", dontSend: "Skicka inte", send: "Skicka", rerecord: "Spela in igen", delivered: "Levererat", sttError: "Kunde inte tolka talet", sttErrorHint: "Inspelningen är sparad, du kan försöka igen", retry: "Försök igen", micDenied: "Ingen åtkomst till mikrofonen — tillåt i Inställningar", draftHint: "Kontrollera texten och tryck på Skicka"),
+        "lv": .init(reply: "Atbildēt ar balsi", recording: "Notiek ieraksts · pieskarieties, lai beigtu", stop: "Beigt ierakstu", limit: "līdz 2:00 · radio turpina skanēt", cancel: "Atcelt", transcribing: "Atpazīstu…", waiting: "Gaida sesiju", waitHint: "Tekstu var labot, kamēr aģents nav paņēmis atbildi", dontSend: "Nesūtīt", send: "Sūtīt", rerecord: "Ierakstīt vēlreiz", delivered: "Piegādāts", sttError: "Neizdevās atpazīt runu", sttErrorHint: "Ieraksts saglabāts, atpazīšanu var atkārtot", retry: "Mēģināt vēlreiz", micDenied: "Nav piekļuves mikrofonam — atļaujiet Iestatījumos", draftHint: "Pārbaudiet tekstu un nospiediet «Sūtīt»"),
+        "lt": .init(reply: "Atsakyti balsu", recording: "Vyksta įrašymas · bakstelėkite, kad baigtumėte", stop: "Baigti įrašymą", limit: "iki 2:00 · radijas toliau groja", cancel: "Atšaukti", transcribing: "Atpažįstu…", waiting: "Laukia sesijos", waitHint: "Tekstą galima taisyti, kol agentas neperėmė atsakymo", dontSend: "Nesiųsti", send: "Siųsti", rerecord: "Įrašyti iš naujo", delivered: "Pristatyta", sttError: "Nepavyko atpažinti kalbos", sttErrorHint: "Įrašas išsaugotas, atpažinimą galima kartoti", retry: "Bandyti dar kartą", micDenied: "Nėra prieigos prie mikrofono — leiskite Nustatymuose", draftHint: "Patikrinkite tekstą ir paspauskite „Siųsti“"),
+        "et": .init(reply: "Vasta häälega", recording: "Salvestan · lõpetamiseks puuduta", stop: "Lõpeta salvestus", limit: "kuni 2:00 · raadio mängib edasi", cancel: "Tühista", transcribing: "Tuvastan…", waiting: "Ootab sessiooni", waitHint: "Teksti saab parandada, kuni agent pole vastust võtnud", dontSend: "Ära saada", send: "Saada", rerecord: "Salvesta uuesti", delivered: "Kohale jõudnud", sttError: "Kõnet ei õnnestunud tuvastada", sttErrorHint: "Salvestus on alles, tuvastamist saab korrata", retry: "Proovi uuesti", micDenied: "Mikrofonile ei ole juurdepääsu — luba see Seadetes", draftHint: "Kontrolli teksti ja vajuta «Saada»"),
+    ]
+}
+
+struct ReplyAnswer: Decodable { let id: String; let status: String; let text: String?; let error: String? }
+private struct ReplyRow: Decodable { let id, status: String; let text: String?; let deliveredAt: String? }
+private struct ReplyList: Decodable { let replies: [ReplyRow] }
+
+/// One voice reply at a time, for whichever message started it.
+@MainActor
+final class VoiceReplyController: ObservableObject {
+    enum Phase: Equatable {
+        case idle, denied, recording, transcribing
+        case draft(id: String, text: String)
+        case waiting(id: String, text: String)
+        case delivered(text: String)
+        case failed(id: String?, error: String)
+    }
+
+    static let maxSec: TimeInterval = 120
+
+    @Published private(set) var messageId: String?
+    @Published var phase: Phase = .idle
+    @Published private(set) var elapsed: TimeInterval = 0
+    @Published private(set) var level: Float = 0
+
+    var api: () -> Api? = { nil }
+    private var recorder: AVAudioRecorder?
+    private var timer: Timer?
+    private var run = 0
+    private var pollTask: Task<Void, Never>?
+    private let file = FileManager.default.temporaryDirectory.appendingPathComponent("reply.m4a")
+    private let T = ReplyText.current
+
+    var busy: Bool {
+        switch phase { case .idle, .delivered, .waiting: return false; default: return true }
+    }
+
+    func start(for id: String) {
+        if messageId != id { pollTask?.cancel(); phase = .idle }
+        messageId = id
+        run += 1
+        let my = run
+        AVAudioApplication.requestRecordPermission { ok in
+            Task { @MainActor in
+                guard my == self.run else { return }
+                ok ? self.begin(my) : (self.phase = .denied)
+            }
+        }
+    }
+
+    private func begin(_ my: Int) {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            ReplyAudio.recording = true
+            // the radio keeps playing through the recording category
+            try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .duckOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+            let r = try AVAudioRecorder(url: file, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 22050, AVNumberOfChannelsKey: 1,
+                AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+            ])
+            r.isMeteringEnabled = true
+            guard r.record(forDuration: Self.maxSec) else { throw ApiError.bad }
+            recorder = r
+        } catch {
+            restoreSession()
+            phase = .denied
+            return
+        }
+        cue(start: true)
+        elapsed = 0
+        phase = .recording
+        let t0 = Date()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let r = self.recorder else { return }
+                r.updateMeters()
+                self.level = max(0, (r.averagePower(forChannel: 0) + 50) / 50)
+                self.elapsed = Date().timeIntervalSince(t0)
+                if self.elapsed >= Self.maxSec { self.stop() }
+            }
+        }
+    }
+
+    private func cue(start: Bool) {
+        AudioServicesPlaySystemSound(start ? 1113 : 1114)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    private func endRecording() {
+        timer?.invalidate()
+        timer = nil
+        recorder?.stop()
+        recorder = nil
+        restoreSession()
+    }
+
+    private func restoreSession() {
+        ReplyAudio.recording = false
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        try? session.setActive(true)
+    }
+
+    func stop() {
+        guard recorder != nil else { return }
+        endRecording()
+        cue(start: false)
+        upload()
+    }
+
+    func cancel() {
+        run += 1
+        if recorder != nil { endRecording() }
+        if case let .failed(id?, _) = phase { discard(id) }
+        phase = .idle
+        messageId = nil
+    }
+
+    private func upload() {
+        guard let api = api(), let mid = messageId, let audio = try? Data(contentsOf: file) else {
+            phase = .failed(id: nil, error: T.sttError); return
+        }
+        run += 1
+        let my = run
+        phase = .transcribing
+        let boundary = "ar-\(UUID().uuidString)"
+        var body = Data()
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"reply.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".data(using: .utf8)!)
+        body.append(audio)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        Task {
+            do {
+                let a: ReplyAnswer = try await api.call("POST", "app/messages/\(mid)/reply", raw: (body, "multipart/form-data; boundary=\(boundary)"))
+                if my == run { phase = from(a) }
+            } catch {
+                if my == run { phase = .failed(id: nil, error: T.sttError) }
+            }
+        }
+    }
+
+    private func from(_ a: ReplyAnswer) -> Phase {
+        a.status == "draft" ? .draft(id: a.id, text: a.text ?? "") : .failed(id: a.id, error: a.error ?? T.sttError)
+    }
+
+    func retry(_ id: String) {
+        guard let api = api() else { return }
+        run += 1
+        let my = run
+        phase = .transcribing
+        Task {
+            do {
+                let a: ReplyAnswer = try await api.call("POST", "app/replies/\(id)/retry")
+                if my == run { phase = from(a) }
+            } catch { if my == run { phase = .failed(id: id, error: T.sttError) } }
+        }
+    }
+
+    func send(_ id: String, _ text: String) {
+        guard let api = api() else { return }
+        struct B: Encodable { let text: String }
+        Task {
+            do {
+                let _: Empty = try await api.call("POST", "app/replies/\(id)/send", body: B(text: text))
+                phase = .waiting(id: id, text: text)
+                poll(id)
+            } catch { phase = .failed(id: id, error: T.sttError) }
+        }
+    }
+
+    func saveEdit(_ id: String, _ text: String) {
+        guard let api = api(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        struct B: Encodable { let text: String }
+        Task { let _: Empty? = try? await api.call("PATCH", "app/replies/\(id)", body: B(text: text)) }
+    }
+
+    func withdraw(_ id: String) {
+        guard let api = api() else { return }
+        Task {
+            do {
+                let _: Empty = try await api.call("DELETE", "app/replies/\(id)")
+                pollTask?.cancel()
+                phase = .idle
+                messageId = nil
+            } catch {} // already taken by the session: the poll shows it delivered
+        }
+    }
+
+    private func discard(_ id: String) {
+        guard let api = api() else { return }
+        Task { let _: Empty? = try? await api.call("DELETE", "app/replies/\(id)") }
+    }
+
+    func rerecord(_ id: String?) {
+        pollTask?.cancel()
+        if let id { discard(id) }
+        if let m = messageId { start(for: m) }
+    }
+
+    private func poll(_ id: String) {
+        pollTask?.cancel()
+        guard let mid = messageId else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, let api = self.api() else { return }
+                guard let list: ReplyList = try? await api.call("GET", "app/messages/\(mid)/replies"),
+                      let row = list.replies.first(where: { $0.id == id }) else { continue }
+                if row.status == "delivered" {
+                    self.phase = .delivered(text: row.text ?? ""); return
+                }
+                if row.status == "cancelled" || row.status == "expired" { self.phase = .idle; self.messageId = nil; return }
+            }
+        }
+    }
+}
+
+/// The reply block under one message.
+struct VoiceReplyView: View {
+    let messageId: String
+    @EnvironmentObject private var vr: VoiceReplyController
+    private let T = ReplyText.current
+
+    private static func clock(_ s: TimeInterval) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+
+    var body: some View {
+        if vr.messageId != messageId || vr.phase == .idle {
+            Button { vr.start(for: messageId) } label: {
+                Label { Text(verbatim: T.reply) } icon: { Image(systemName: "mic.fill") }
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(vr.busy && vr.messageId != messageId)
+        } else {
+            panel.buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder private var panel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch vr.phase {
+            case .idle: EmptyView()
+            case .denied:
+                badge(T.micDenied, .red)
+                HStack {
+                    Button(T.retry) { vr.start(for: messageId) }.buttonStyle(.borderedProminent)
+                    Button(T.cancel) { vr.cancel() }
+                }
+            case .recording:
+                HStack(spacing: 14) {
+                    Button { vr.stop() } label: {
+                        ZStack { Circle().fill(Color.red); RoundedRectangle(cornerRadius: 3).fill(.white).frame(width: 16, height: 16) }
+                            .frame(width: 52, height: 52)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: T.stop))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: "\(Self.clock(vr.elapsed)) / \(Self.clock(VoiceReplyController.maxSec))")
+                            .font(.title3.weight(.semibold)).monospacedDigit()
+                        GeometryReader { g in
+                            Capsule().fill(Color.red.opacity(0.25))
+                                .overlay(alignment: .leading) { Capsule().fill(Color.red).frame(width: g.size.width * CGFloat(vr.level)) }
+                        }
+                        .frame(height: 6)
+                    }
+                }
+                Text(verbatim: "\(T.recording). \(T.limit)").font(.caption).foregroundStyle(.secondary)
+                Button(T.cancel) { vr.cancel() }.frame(maxWidth: .infinity)
+            case .transcribing:
+                HStack(spacing: 8) { ProgressView(); Text(verbatim: T.transcribing) }
+                Button(T.cancel) { vr.cancel() }
+            case let .draft(id, text):
+                editor(text) { vr.phase = .draft(id: id, text: $0) }
+                Text(verbatim: T.draftHint).font(.caption).foregroundStyle(.secondary)
+                Button { vr.send(id, text) } label: { Text(verbatim: T.send).frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                HStack {
+                    Button { vr.rerecord(id) } label: { Label(T.rerecord, systemImage: "mic") }
+                    Button(T.dontSend) { vr.withdraw(id) }
+                }
+            case let .waiting(id, text):
+                badge(T.waiting, .orange)
+                editor(text) { vr.phase = .waiting(id: id, text: $0) } onDone: { vr.saveEdit(id, text) }
+                Text(verbatim: T.waitHint).font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button { vr.rerecord(id) } label: { Label(T.rerecord, systemImage: "mic") }
+                    Button(T.dontSend, role: .destructive) { vr.withdraw(id) }
+                }
+            case let .delivered(text):
+                badge(T.delivered, .green)
+                Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary)
+            case let .failed(id, error):
+                badge(error, .red)
+                if id != nil { Text(verbatim: T.sttErrorHint).font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    if let id { Button { vr.retry(id) } label: { Label(T.retry, systemImage: "arrow.counterclockwise") }.buttonStyle(.borderedProminent) }
+                    Button { vr.rerecord(id) } label: { Label(T.rerecord, systemImage: "mic") }
+                }
+                Button(T.cancel) { vr.cancel() }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func badge(_ s: String, _ c: Color) -> some View {
+        Text(verbatim: s).font(.caption.weight(.semibold)).foregroundStyle(c)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(c.opacity(0.12), in: Capsule())
+    }
+
+    private func editor(_ text: String, set: @escaping (String) -> Void, onDone: @escaping () -> Void = {}) -> some View {
+        TextField("", text: Binding(get: { text }, set: set), axis: .vertical)
+            .lineLimit(2...8)
+            .padding(8)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            .onSubmit(onDone)
+            .onDisappear(perform: onDone)
+    }
+}

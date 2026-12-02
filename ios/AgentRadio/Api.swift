@@ -50,6 +50,7 @@ struct RadioInfo: Decodable {
     struct Message: Decodable, Identifiable {
         let id, session, text, createdAt: String
         let host: String?
+        let canReply: Bool?
     }
     let station: Station
     let presets: [Preset]
@@ -72,6 +73,8 @@ struct Folder: Decodable, Identifiable {
 struct FoldersInfo: Decodable { let folders: [Folder]; let total: Int }
 
 struct ReplayResult: Decodable { let status: String; let ids: [String] }
+
+struct Empty: Decodable {}
 
 enum ApiError: Error { case unauthorized, http(Int), bad }
 
@@ -106,6 +109,29 @@ struct Api {
         if http.statusCode == 401 { throw ApiError.unauthorized }
         guard (200..<300).contains(http.statusCode) else { throw ApiError.http(http.statusCode) }
         return data
+    }
+
+    /// Any JSON call; `raw` sends a ready body (multipart) instead of encoding one.
+    func call<T: Decodable>(_ method: String, _ path: String, body: Encodable? = nil, raw: (Data, String)? = nil) async throws -> T {
+        if let raw {
+            var req = URLRequest(url: origin.appendingPathComponent("api").appendingPathComponent(path))
+            req.httpMethod = method
+            req.timeoutInterval = 120
+            let cookie = origin.scheme == "https" ? "__Host-ar_session" : "ar_session"
+            req.setValue("\(cookie)=\(token)", forHTTPHeaderField: "Cookie")
+            req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+            req.setValue(raw.1, forHTTPHeaderField: "Content-Type")
+            req.httpBody = raw.0
+            let (data, resp) = try await Self.session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { throw ApiError.bad }
+            if http.statusCode == 401 { throw ApiError.unauthorized }
+            // the reply endpoint answers {status:'failed', error} with a 2xx or an error code with a JSON body
+            if !(200..<300).contains(http.statusCode), (try? JSONDecoder().decode(T.self, from: data)) == nil { throw ApiError.http(http.statusCode) }
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        let data = try await request(method, path, body: body)
+        if T.self == Empty.self { return Empty() as! T }
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
