@@ -164,24 +164,6 @@ private struct NowSection: View {
 
     var body: some View {
         Section {
-            if let on = store.radio?.station.musicOn {
-                Toggle(isOn: Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })) {
-                    Label { Text(verbatim: "Музика") } icon: { Image(systemName: "music.note") }
-                }
-                if store.musicOn ?? on, store.radio?.station.source == .silence {
-                    Text(verbatim: "Оберіть, що грати, у розділі «Під голосом» нижче")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let on = store.radio?.settings?.waitVoiceReply {
-                VStack(alignment: .leading, spacing: 2) {
-                    Toggle(isOn: Binding(get: { store.waitVoice ?? on }, set: { store.setWaitVoice($0) })) {
-                        Label { Text(verbatim: "Чекати голосову відповідь") } icon: { Image(systemName: "mic.badge.plus") }
-                    }
-                    Text(verbatim: "Перед питанням сесія чекає до 2 хвилин твоєї відповіді голосом")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
             HStack(spacing: 16) {
                 Button { radio.toggle(); Task { await store.refresh() } } label: {
                     ZStack {
@@ -235,8 +217,23 @@ private struct LevelsSection: View {
 
     var body: some View {
         Section {
-            level("Музика", value: $music, range: -30...6) { store.setLevels(music: music) }
-            level("Голос", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
+            level("Голос", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
+            level("Музика", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in
+                Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })
+            }) { store.setLevels(music: music) }
+            if let on = store.radio?.station.musicOn, store.musicOn ?? on, store.radio?.station.source == .silence {
+                Text(verbatim: "Оберіть, що грати, у розділі «Під голосом»")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let on = store.radio?.settings?.waitVoiceReply {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(isOn: Binding(get: { store.waitVoice ?? on }, set: { store.setWaitVoice($0) })) {
+                        Label { Text(verbatim: "Чекати голосову відповідь") } icon: { Image(systemName: "mic.badge.plus") }
+                    }
+                    Text(verbatim: "Перед питанням сесія чекає до 2 хвилин твоєї відповіді голосом")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         } header: {
             Text(verbatim: "Рівні")
         }
@@ -248,15 +245,15 @@ private struct LevelsSection: View {
         }
     }
 
-    private func level(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, save: @escaping () -> Void) -> some View {
+    private func level(_ title: String, icon: String, value: Binding<Double>, range: ClosedRange<Double>,
+                       on: Binding<Bool>? = nil, save: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(verbatim: title)
-                Spacer()
-                Text(verbatim: String(format: "%+.0f дБ", value.wrappedValue))
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
+            let label = Label { Text(verbatim: title) } icon: { Image(systemName: icon) }
+            if let on { Toggle(isOn: on) { label } } else { label }
             Slider(value: value, in: range, step: 1) { editing in if !editing { save() } }
+                .disabled(on?.wrappedValue == false)
+            Text(verbatim: String(format: "%+.0f дБ", value.wrappedValue))
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
     }
 }
