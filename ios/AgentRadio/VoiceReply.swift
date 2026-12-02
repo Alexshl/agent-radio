@@ -10,7 +10,7 @@ enum ReplyAudio {
 
 /// Strings of the reply block; same wording as remote.reply.* in the web locales.
 struct ReplyText {
-    let reply, done, recording, stop, limit, cancel, transcribing, waiting, waitHint, dontSend, send, rerecord,
+    let reply, done, sendFailed, recording, stop, limit, cancel, transcribing, waiting, waitHint, dontSend, send, rerecord,
         delivered, sttError, sttErrorHint, retry, micDenied, draftHint: String
 
     static let current: ReplyText = {
@@ -19,14 +19,14 @@ struct ReplyText {
     }()
 
     static let all: [String: ReplyText] = [
-        "uk": .init(reply: "Відповісти голосом", done: "Готово", recording: "Іде запис · натисніть, щоб закінчити", stop: "Закінчити запис", limit: "до 2:00 · радіо на паузі", cancel: "Скасувати", transcribing: "Розпізнаю…", waiting: "Чекає на сесію", waitHint: "Можна виправити текст, поки агент не забрав відповідь", dontSend: "Не надсилати", send: "Надіслати", rerecord: "Перезаписати", delivered: "Доставлено", sttError: "Не вдалося розпізнати мовлення", sttErrorHint: "Запис збережено, можна повторити розпізнавання", retry: "Повторити", micDenied: "Немає доступу до мікрофона — дозвольте в Параметрах", draftHint: "Перевірте текст і натисніть «Надіслати»"),
-        "ru": .init(reply: "Ответить голосом", done: "Готово", recording: "Идёт запись · нажмите, чтобы закончить", stop: "Закончить запись", limit: "до 2:00 · радио на паузе", cancel: "Отмена", transcribing: "Распознаю…", waiting: "Ждёт сессию", waitHint: "Можно поправить текст, пока агент не взял ответ", dontSend: "Не отправлять", send: "Отправить", rerecord: "Перезаписать", delivered: "Доставлено", sttError: "Не удалось распознать речь", sttErrorHint: "Запись сохранена, можно повторить распознавание", retry: "Повторить", micDenied: "Нет доступа к микрофону — разрешите в Настройках", draftHint: "Проверьте текст и нажмите «Отправить»"),
-        "en": .init(reply: "Reply by voice", done: "Done", recording: "Recording · tap to finish", stop: "Stop recording", limit: "up to 2:00 · radio paused", cancel: "Cancel", transcribing: "Transcribing…", waiting: "Waiting for session", waitHint: "You can edit the text until the agent picks it up", dontSend: "Don't send", send: "Send", rerecord: "Record again", delivered: "Delivered", sttError: "Couldn’t recognise speech", sttErrorHint: "Recording kept, you can try again", retry: "Try again", micDenied: "No microphone access — allow it in Settings", draftHint: "Check the text and press Send"),
-        "de": .init(reply: "Per Sprache antworten", done: "Fertig", recording: "Aufnahme läuft · zum Beenden tippen", stop: "Aufnahme beenden", limit: "bis 2:00 · Radio pausiert", cancel: "Abbrechen", transcribing: "Wird erkannt…", waiting: "Wartet auf die Sitzung", waitHint: "Der Text lässt sich ändern, bis der Agent die Antwort abholt", dontSend: "Nicht senden", send: "Senden", rerecord: "Neu aufnehmen", delivered: "Zugestellt", sttError: "Sprache nicht erkannt", sttErrorHint: "Aufnahme gespeichert, die Erkennung lässt sich wiederholen", retry: "Erneut versuchen", micDenied: "Kein Zugriff auf das Mikrofon — in den Einstellungen erlauben", draftHint: "Text prüfen und auf Senden tippen"),
-        "sv": .init(reply: "Svara med röst", done: "Klar", recording: "Spelar in · tryck för att avsluta", stop: "Avsluta inspelningen", limit: "upp till 2:00 · radion pausad", cancel: "Avbryt", transcribing: "Tolkar…", waiting: "Väntar på sessionen", waitHint: "Du kan ändra texten tills agenten har hämtat svaret", dontSend: "Skicka inte", send: "Skicka", rerecord: "Spela in igen", delivered: "Levererat", sttError: "Kunde inte tolka talet", sttErrorHint: "Inspelningen är sparad, du kan försöka igen", retry: "Försök igen", micDenied: "Ingen åtkomst till mikrofonen — tillåt i Inställningar", draftHint: "Kontrollera texten och tryck på Skicka"),
-        "lv": .init(reply: "Atbildēt ar balsi", done: "Gatavs", recording: "Notiek ieraksts · pieskarieties, lai beigtu", stop: "Beigt ierakstu", limit: "līdz 2:00 · radio pauzēts", cancel: "Atcelt", transcribing: "Atpazīstu…", waiting: "Gaida sesiju", waitHint: "Tekstu var labot, kamēr aģents nav paņēmis atbildi", dontSend: "Nesūtīt", send: "Sūtīt", rerecord: "Ierakstīt vēlreiz", delivered: "Piegādāts", sttError: "Neizdevās atpazīt runu", sttErrorHint: "Ieraksts saglabāts, atpazīšanu var atkārtot", retry: "Mēģināt vēlreiz", micDenied: "Nav piekļuves mikrofonam — atļaujiet Iestatījumos", draftHint: "Pārbaudiet tekstu un nospiediet «Sūtīt»"),
-        "lt": .init(reply: "Atsakyti balsu", done: "Baigta", recording: "Vyksta įrašymas · bakstelėkite, kad baigtumėte", stop: "Baigti įrašymą", limit: "iki 2:00 · radijas pristabdytas", cancel: "Atšaukti", transcribing: "Atpažįstu…", waiting: "Laukia sesijos", waitHint: "Tekstą galima taisyti, kol agentas neperėmė atsakymo", dontSend: "Nesiųsti", send: "Siųsti", rerecord: "Įrašyti iš naujo", delivered: "Pristatyta", sttError: "Nepavyko atpažinti kalbos", sttErrorHint: "Įrašas išsaugotas, atpažinimą galima kartoti", retry: "Bandyti dar kartą", micDenied: "Nėra prieigos prie mikrofono — leiskite Nustatymuose", draftHint: "Patikrinkite tekstą ir paspauskite „Siųsti“"),
-        "et": .init(reply: "Vasta häälega", done: "Valmis", recording: "Salvestan · lõpetamiseks puuduta", stop: "Lõpeta salvestus", limit: "kuni 2:00 · raadio on pausil", cancel: "Tühista", transcribing: "Tuvastan…", waiting: "Ootab sessiooni", waitHint: "Teksti saab parandada, kuni agent pole vastust võtnud", dontSend: "Ära saada", send: "Saada", rerecord: "Salvesta uuesti", delivered: "Kohale jõudnud", sttError: "Kõnet ei õnnestunud tuvastada", sttErrorHint: "Salvestus on alles, tuvastamist saab korrata", retry: "Proovi uuesti", micDenied: "Mikrofonile ei ole juurdepääsu — luba see Seadetes", draftHint: "Kontrolli teksti ja vajuta «Saada»"),
+        "uk": .init(reply: "Відповісти голосом", done: "Готово", sendFailed: "Не вдалося надіслати, спробуйте ще раз", recording: "Іде запис · натисніть, щоб закінчити", stop: "Закінчити запис", limit: "до 2:00 · радіо на паузі", cancel: "Скасувати", transcribing: "Розпізнаю…", waiting: "Чекає на сесію", waitHint: "Можна виправити текст, поки агент не забрав відповідь", dontSend: "Не надсилати", send: "Надіслати", rerecord: "Перезаписати", delivered: "Доставлено", sttError: "Не вдалося розпізнати мовлення", sttErrorHint: "Запис збережено, можна повторити розпізнавання", retry: "Повторити", micDenied: "Немає доступу до мікрофона — дозвольте в Параметрах", draftHint: "Перевірте текст і натисніть «Надіслати»"),
+        "ru": .init(reply: "Ответить голосом", done: "Готово", sendFailed: "Не удалось отправить, попробуйте ещё раз", recording: "Идёт запись · нажмите, чтобы закончить", stop: "Закончить запись", limit: "до 2:00 · радио на паузе", cancel: "Отмена", transcribing: "Распознаю…", waiting: "Ждёт сессию", waitHint: "Можно поправить текст, пока агент не взял ответ", dontSend: "Не отправлять", send: "Отправить", rerecord: "Перезаписать", delivered: "Доставлено", sttError: "Не удалось распознать речь", sttErrorHint: "Запись сохранена, можно повторить распознавание", retry: "Повторить", micDenied: "Нет доступа к микрофону — разрешите в Настройках", draftHint: "Проверьте текст и нажмите «Отправить»"),
+        "en": .init(reply: "Reply by voice", done: "Done", sendFailed: "Couldn’t send, try again", recording: "Recording · tap to finish", stop: "Stop recording", limit: "up to 2:00 · radio paused", cancel: "Cancel", transcribing: "Transcribing…", waiting: "Waiting for session", waitHint: "You can edit the text until the agent picks it up", dontSend: "Don't send", send: "Send", rerecord: "Record again", delivered: "Delivered", sttError: "Couldn’t recognise speech", sttErrorHint: "Recording kept, you can try again", retry: "Try again", micDenied: "No microphone access — allow it in Settings", draftHint: "Check the text and press Send"),
+        "de": .init(reply: "Per Sprache antworten", done: "Fertig", sendFailed: "Senden fehlgeschlagen, bitte erneut versuchen", recording: "Aufnahme läuft · zum Beenden tippen", stop: "Aufnahme beenden", limit: "bis 2:00 · Radio pausiert", cancel: "Abbrechen", transcribing: "Wird erkannt…", waiting: "Wartet auf die Sitzung", waitHint: "Der Text lässt sich ändern, bis der Agent die Antwort abholt", dontSend: "Nicht senden", send: "Senden", rerecord: "Neu aufnehmen", delivered: "Zugestellt", sttError: "Sprache nicht erkannt", sttErrorHint: "Aufnahme gespeichert, die Erkennung lässt sich wiederholen", retry: "Erneut versuchen", micDenied: "Kein Zugriff auf das Mikrofon — in den Einstellungen erlauben", draftHint: "Text prüfen und auf Senden tippen"),
+        "sv": .init(reply: "Svara med röst", done: "Klar", sendFailed: "Kunde inte skicka, försök igen", recording: "Spelar in · tryck för att avsluta", stop: "Avsluta inspelningen", limit: "upp till 2:00 · radion pausad", cancel: "Avbryt", transcribing: "Tolkar…", waiting: "Väntar på sessionen", waitHint: "Du kan ändra texten tills agenten har hämtat svaret", dontSend: "Skicka inte", send: "Skicka", rerecord: "Spela in igen", delivered: "Levererat", sttError: "Kunde inte tolka talet", sttErrorHint: "Inspelningen är sparad, du kan försöka igen", retry: "Försök igen", micDenied: "Ingen åtkomst till mikrofonen — tillåt i Inställningar", draftHint: "Kontrollera texten och tryck på Skicka"),
+        "lv": .init(reply: "Atbildēt ar balsi", done: "Gatavs", sendFailed: "Neizdevās nosūtīt, mēģiniet vēlreiz", recording: "Notiek ieraksts · pieskarieties, lai beigtu", stop: "Beigt ierakstu", limit: "līdz 2:00 · radio pauzēts", cancel: "Atcelt", transcribing: "Atpazīstu…", waiting: "Gaida sesiju", waitHint: "Tekstu var labot, kamēr aģents nav paņēmis atbildi", dontSend: "Nesūtīt", send: "Sūtīt", rerecord: "Ierakstīt vēlreiz", delivered: "Piegādāts", sttError: "Neizdevās atpazīt runu", sttErrorHint: "Ieraksts saglabāts, atpazīšanu var atkārtot", retry: "Mēģināt vēlreiz", micDenied: "Nav piekļuves mikrofonam — atļaujiet Iestatījumos", draftHint: "Pārbaudiet tekstu un nospiediet «Sūtīt»"),
+        "lt": .init(reply: "Atsakyti balsu", done: "Baigta", sendFailed: "Nepavyko išsiųsti, bandykite dar kartą", recording: "Vyksta įrašymas · bakstelėkite, kad baigtumėte", stop: "Baigti įrašymą", limit: "iki 2:00 · radijas pristabdytas", cancel: "Atšaukti", transcribing: "Atpažįstu…", waiting: "Laukia sesijos", waitHint: "Tekstą galima taisyti, kol agentas neperėmė atsakymo", dontSend: "Nesiųsti", send: "Siųsti", rerecord: "Įrašyti iš naujo", delivered: "Pristatyta", sttError: "Nepavyko atpažinti kalbos", sttErrorHint: "Įrašas išsaugotas, atpažinimą galima kartoti", retry: "Bandyti dar kartą", micDenied: "Nėra prieigos prie mikrofono — leiskite Nustatymuose", draftHint: "Patikrinkite tekstą ir paspauskite „Siųsti“"),
+        "et": .init(reply: "Vasta häälega", done: "Valmis", sendFailed: "Saatmine ebaõnnestus, proovi uuesti", recording: "Salvestan · lõpetamiseks puuduta", stop: "Lõpeta salvestus", limit: "kuni 2:00 · raadio on pausil", cancel: "Tühista", transcribing: "Tuvastan…", waiting: "Ootab sessiooni", waitHint: "Teksti saab parandada, kuni agent pole vastust võtnud", dontSend: "Ära saada", send: "Saada", rerecord: "Salvesta uuesti", delivered: "Kohale jõudnud", sttError: "Kõnet ei õnnestunud tuvastada", sttErrorHint: "Salvestus on alles, tuvastamist saab korrata", retry: "Proovi uuesti", micDenied: "Mikrofonile ei ole juurdepääsu — luba see Seadetes", draftHint: "Kontrolli teksti ja vajuta «Saada»"),
     ]
 }
 
@@ -50,6 +50,7 @@ final class VoiceReplyController: ObservableObject {
     @Published private(set) var messageId: String?
     @Published private(set) var message: RadioInfo.Message?
     @Published var sheetOpen = false
+    @Published var notice: String?
     @Published var phase: Phase = .idle
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var level: Float = 0
@@ -215,14 +216,20 @@ final class VoiceReplyController: ObservableObject {
 
     func send(_ id: String, _ text: String) {
         guard let api = api() else { return }
+        notice = nil
         struct B: Encodable { let text: String }
+        // close at once; the state shows next to the message (waiting first, so closing does not drop the draft)
+        phase = .waiting(id: id, text: text)
+        sheetOpen = false
         Task {
             do {
                 let _: Empty = try await api.call("POST", "app/replies/\(id)/send", body: B(text: text))
-                phase = .waiting(id: id, text: text)
                 poll(id)
-                sheetOpen = false // sent: the state stays next to the message
-            } catch { phase = .failed(id: id, error: T.sttError) }
+            } catch {
+                phase = .draft(id: id, text: text)
+                notice = T.sendFailed
+                sheetOpen = true
+            }
         }
     }
 
@@ -372,6 +379,7 @@ struct VoiceReplySheet: View {
             HStack(spacing: 10) { ProgressView(); Text(verbatim: T.transcribing).font(.title3) }
                 .frame(maxWidth: .infinity)
         case let .draft(id, text):
+            if let n = vr.notice { ReplyBadge(text: n, color: .red) }
             editor(text) { vr.phase = .draft(id: id, text: $0) }
             HStack(spacing: 12) {
                 Button { vr.rerecord(id) } label: { Label(T.rerecord, systemImage: "mic").frame(maxWidth: .infinity, minHeight: 44) }
