@@ -5,10 +5,15 @@
 #   agent-radio say "text"                speak a short summary (or: echo text | agent-radio say)
 #   agent-radio say --wait "text"         the same, then wait (up to 60 s) and print "played" or "not played: <reason>"
 #   agent-radio play file.mp3 ["intro"]   put an audio file on air (the intro is spoken before it)
+#   agent-radio inbox [--session ID] [--wait N] [--json]
+#                                         voice replies of the user to this Claude Code session (long-poll up to N s, 0..120);
+#                                         session defaults to $CLAUDE_CODE_SESSION_ID; prints nothing when there is none
 #   agent-radio config                    show the server address and the masked key
 #
 # Config: ~/.config/agent-radio/env (AGENT_RADIO_URL, AGENT_RADIO_KEY; chmod 600). Environment variables win over the file.
 # AGENT_RADIO_SESSION overrides the session label (default: name of the git root or of the current folder).
+#
+# say and play send claude_session=$CLAUDE_CODE_SESSION_ID (when set) so the user's voice reply can be handed back to that session.
 #
 # It never breaks the agent: server unreachable, nobody listening, rate limited -> a one-line message and exit 0.
 # Wrong key (401) or a rejected request -> an error and exit 1.
@@ -84,17 +89,36 @@ else
   JSON_TOOL=sh
 fi
 
-# json_say <session> <host> <text>
+# valid_session <id>: [A-Za-z0-9-], 1..100 characters
+valid_session() {
+  case $1 in
+    '' | *[!A-Za-z0-9-]*) return 1 ;;
+  esac
+  [ ${#1} -le 100 ]
+}
+
+# the Claude Code session of the caller ("" when unknown or not valid)
+claude_session() {
+  if valid_session "${CLAUDE_CODE_SESSION_ID:-}"; then printf '%s' "$CLAUDE_CODE_SESSION_ID"; fi
+}
+
+# json_say <session> <host> <text> <claude session or "">
 json_say() {
   case $JSON_TOOL in
     python3)
-      python3 -c 'import json,sys; print(json.dumps({"session": sys.argv[1], "host": sys.argv[2], "text": sys.argv[3]}, ensure_ascii=False))' "$1" "$2" "$3"
+      python3 -c 'import json,sys
+d = {"session": sys.argv[1], "host": sys.argv[2], "text": sys.argv[3]}
+if sys.argv[4]:
+    d["claude_session"] = sys.argv[4]
+print(json.dumps(d, ensure_ascii=False))' "$1" "$2" "$3" "$4"
       ;;
     jq)
-      jq -n --arg s "$1" --arg h "$2" --arg t "$3" '{session: $s, host: $h, text: $t}'
+      jq -n --arg s "$1" --arg h "$2" --arg t "$3" --arg c "$4" '{session: $s, host: $h, text: $t} + (if $c != "" then {claude_session: $c} else {} end)'
       ;;
     *)
-      printf '{"session":"%s","host":"%s","text":"%s"}\n' "$(esc "$1")" "$(esc "$2")" "$(esc "$3")"
+      cs=""
+      [ -n "$4" ] && cs=$(printf ',"claude_session":"%s"' "$(esc "$4")")
+      printf '{"session":"%s","host":"%s","text":"%s"%s}\n' "$(esc "$1")" "$(esc "$2")" "$(esc "$3")" "$cs"
       ;;
   esac
 }
@@ -278,7 +302,7 @@ cmd_say() {
     exit 2
   fi
   text=$(truncate_text "$text")
-  payload=$(json_say "$(session_label)" "$(host_label)" "$text")
+  payload=$(json_say "$(session_label)" "$(host_label)" "$text" "$(claude_session)")
   request POST /api/say -H 'Content-Type: application/json' --data-binary "$payload" || {
     echo "agent-radio: offline"
     exit 0
@@ -323,6 +347,8 @@ cmd_play() {
   set -- -F "file=@$file" --form-string "session=$(session_label)" --form-string "host=$(host_label)"
   [ -n "$title" ] && set -- "$@" --form-string "title=$title"
   [ -n "$intro" ] && set -- "$@" --form-string "intro=$intro"
+  cs=$(claude_session)
+  [ -n "$cs" ] && set -- "$@" --form-string "claude_session=$cs"
   AGENT_RADIO_TIMEOUT="${AGENT_RADIO_PLAY_TIMEOUT:-300}" request POST /api/play "$@" || {
     echo "agent-radio: offline"
     exit 0
@@ -346,6 +372,66 @@ cmd_play() {
   exit 0
 }
 
+# inbox: the user's voice replies to a Claude Code session. Never breaks the agent: no session, no config, an unreachable server -> silent exit 0.
+cmd_inbox() {
+  session=""
+  wait=0
+  raw=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --session)
+        session=${2:-}
+        shift 2 || shift
+        ;;
+      --wait)
+        wait=${2:-0}
+        shift 2 || shift
+        ;;
+      --json)
+        raw=1
+        shift
+        ;;
+      *) shift ;;
+    esac
+  done
+  [ -n "$session" ] || session=${CLAUDE_CODE_SESSION_ID:-}
+  valid_session "$session" || exit 0
+  case $wait in
+    '' | *[!0-9]*) wait=0 ;;
+  esac
+  [ "$wait" -le 120 ] || wait=120
+  [ -n "$AGENT_RADIO_URL" ] && [ -n "$AGENT_RADIO_KEY" ] || exit 0
+  AGENT_RADIO_TIMEOUT=$((wait + 10)) request GET "/api/replies?session=$session&wait=$wait" || exit 0
+  [ "$HTTP_CODE" = 200 ] || exit 0
+  if [ "$raw" = 1 ]; then
+    printf '%s\n' "$HTTP_BODY"
+    exit 0
+  fi
+  case $JSON_TOOL in
+    python3)
+      printf '%s' "$HTTP_BODY" | python3 -c 'import json,sys
+try:
+    replies = json.load(sys.stdin).get("replies") or []
+except Exception:
+    replies = []
+for r in replies:
+    q = " ".join(str(r.get("messageText") or "").split())
+    t = " ".join(str(r.get("text") or "").split())
+    if t:
+        print(("voice reply to \"%s\": %s" % (q, t)) if q else "voice reply: " + t)' 2>/dev/null
+      ;;
+    jq)
+      printf '%s' "$HTTP_BODY" | jq -r '.replies[]? | select((.text // "") != "") |
+        (if (.messageText // "") != "" then "voice reply to \"" + (.messageText | gsub("\\s+"; " ")) + "\": " else "voice reply: " end) + (.text | gsub("\\s+"; " "))' 2>/dev/null
+      ;;
+    *)
+      # no python3 or jq: the raw JSON is all that can be offered
+      printf '%s\n' "$HTTP_BODY"
+      ;;
+  esac
+  exit 0
+}
+
 cmd_config() {
   echo "config file: $CONF_FILE"
   echo "url: ${AGENT_RADIO_URL:-(not set)}"
@@ -366,9 +452,10 @@ case $cmd in
   status) cmd_status ;;
   say) cmd_say "$@" ;;
   play) cmd_play "$@" ;;
+  inbox) cmd_inbox "$@" ;;
   config) cmd_config ;;
   *)
-    say_err 'usage: agent-radio status | say [--wait] "text" | play <file> ["intro"] | config'
+    say_err 'usage: agent-radio status | say [--wait] "text" | play <file> ["intro"] | inbox [--session ID] [--wait N] [--json] | config'
     exit 2
     ;;
 esac

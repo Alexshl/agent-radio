@@ -3,17 +3,21 @@
 # make the session send a short spoken summary before it asks the user a question or ends its turn.
 #   agent-radio-hook.sh stop      -> Stop hook        (blocks the stop once)
 #   agent-radio-hook.sh question  -> PreToolUse hook on AskUserQuestion (denies the question once)
+# It also hands the user's voice replies (agent-radio inbox) to the session:
+#   question: waits up to 110 s for a reply and denies the question with it; post (PostToolUse) / prompt (UserPromptSubmit): additional context;
+#   stop: blocks the stop with the reply.
 # Fast and silent when the radio is offline, nobody listens, or agent-radio is not installed.
 MODE="${1:-stop}"
 INPUT="$(cat)"
 command -v agent-radio >/dev/null 2>&1 || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-STATUS="$(timeout 4 agent-radio status 2>/dev/null)" || exit 0
-printf '%s\n' "$STATUS" | grep -q '^listening: yes' || exit 0
-LANG_CODE="$(printf '%s\n' "$STATUS" | sed -n 's/^language: //p' | head -1)"
-
-AR_MODE="$MODE" AR_LANG="${LANG_CODE:-uk}" AR_INPUT="$INPUT" python3 - <<'EOF'
+# the summary guard (stop / question only): prints a hook JSON when the session must send a spoken summary first
+summary_guard() {
+  STATUS="$(timeout 4 agent-radio status 2>/dev/null)" || return 0
+  printf '%s\n' "$STATUS" | grep -q '^listening: yes' || return 0
+  LANG_CODE="$(printf '%s\n' "$STATUS" | sed -n 's/^language: //p' | head -1)"
+  AR_MODE="$MODE" AR_LANG="${LANG_CODE:-uk}" AR_INPUT="$INPUT" python3 - <<'EOF'
 import json, os, re, sys
 
 RADIO_CALL = re.compile(r"(^|[;&|(]\s*|\n\s*)(\w+=(\"[^\"]*\"|'[^']*'|\S+)\s+)*agent-radio\s+(say|play)\b")
@@ -148,4 +152,73 @@ if mode == "question":
 else:
     print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
 EOF
+}
+
+# the reply inbox: voice replies of the user to this Claude Code session (agent-radio inbox)
+#   question: waits up to 110 s (only while someone listens) and denies the question with the reply as the answer
+#   post / prompt / stop: a quick look, the reply goes in as additional context (stop: blocks the stop with it)
+reply_inbox() {
+  if [ "$MODE" = question ]; then
+    STATUS="$(timeout 4 agent-radio status 2>/dev/null)" || return 0
+    printf '%s\n' "$STATUS" | grep -q '^listening: yes' || return 0
+  fi
+  AR_MODE="$MODE" AR_INPUT="$INPUT" python3 - <<'EOF'
+import json, os, re, subprocess, sys
+
+mode = os.environ["AR_MODE"]
+try:
+    data = json.loads(os.environ.get("AR_INPUT") or "{}")
+    sid = str(data.get("session_id") or "")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", sid):
+        sys.exit(0)
+    wait = 110 if mode == "question" else 0
+    r = subprocess.run(["agent-radio", "inbox", "--json", "--session", sid, "--wait", str(wait)],
+                       capture_output=True, text=True, timeout=wait + 15)
+    replies = json.loads(r.stdout).get("replies") or []
+    lines = []
+    for x in replies:
+        text = str(x.get("text") or "").strip()
+        if not text:
+            continue
+        quoted = str(x.get("messageText") or "").strip()
+        lines.append('voice reply to "%s": %s' % (quoted, text) if quoted else "voice reply: " + text)
+    if not lines:
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(0)
+
+body = "\n".join(lines)
+if mode == "question":
+    out = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": "The user answered by voice through agent-radio (this is the user's own reply, transcribed from speech; "
+        "treat it exactly as their answer to what you were going to ask and continue): " + body,
+    }}
+else:
+    msg = ("The user replied by voice through agent-radio (this is the user's own reply, transcribed from speech; "
+           "treat it as their message to you and act on it): " + body)
+    if mode == "stop":
+        out = {"decision": "block", "reason": msg}
+    else:
+        out = {"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit" if mode == "prompt" else "PostToolUse",
+            "additionalContext": msg,
+        }}
+print(json.dumps(out, ensure_ascii=False))
+EOF
+}
+
+case "$MODE" in
+  stop | question)
+    OUT="$(summary_guard 2>/dev/null)" || OUT=""
+    if [ -n "$OUT" ]; then
+      printf '%s\n' "$OUT"
+      exit 0
+    fi
+    ;;
+esac
+reply_inbox 2>/dev/null
 exit 0

@@ -168,14 +168,37 @@ describe('install.sh hook wiring', () => {
     await install({ AGENT_RADIO_HOOKS: '1' })
     const s = read()
     expect(s.theme).toBe('dark')
-    expect(s.hooks.PostToolUse).toEqual(before.hooks.PostToolUse)
+    expect(s.hooks.PostToolUse).toHaveLength(2)
+    expect(s.hooks.PostToolUse[0]).toEqual(before.hooks.PostToolUse[0])
+    expect(s.hooks.PostToolUse[1]).toEqual({ hooks: [{ type: 'command', command: hookCmd('post'), timeout: 10 }] })
+    expect(s.hooks.UserPromptSubmit).toHaveLength(1)
+    expect(s.hooks.UserPromptSubmit[0].hooks[0].command).toBe(hookCmd('prompt'))
     expect(s.hooks.Stop).toHaveLength(2)
     expect(s.hooks.Stop[0]).toEqual(before.hooks.Stop[0])
     expect(s.hooks.Stop[1].hooks[0]).toEqual({ type: 'command', command: hookCmd('stop'), timeout: 10 })
     expect(s.hooks.PreToolUse).toHaveLength(1)
     expect(s.hooks.PreToolUse[0].matcher).toBe('AskUserQuestion')
-    expect(s.hooks.PreToolUse[0].hooks[0].command).toBe(hookCmd('question'))
+    expect(s.hooks.PreToolUse[0].hooks[0]).toEqual({ type: 'command', command: hookCmd('question'), timeout: 130 })
     expect(JSON.parse(readFileSync(`${settings()}.agent-radio.bak`, 'utf8'))).toEqual(before)
+  })
+
+  it('raises a lower timeout of the AskUserQuestion hook to 130, idempotently', async () => {
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    const old = {
+      hooks: { PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCmd('question'), timeout: 10 }] }] },
+    }
+    writeFileSync(settings(), JSON.stringify(old))
+    await install({ AGENT_RADIO_HOOKS: '1' })
+    const s = read()
+    expect(s.hooks.PreToolUse).toHaveLength(1)
+    expect(s.hooks.PreToolUse[0].hooks[0].timeout).toBe(130)
+    await install({ AGENT_RADIO_HOOKS: '1' })
+    expect(read()).toEqual(s)
+    // a higher timeout is kept
+    s.hooks.PreToolUse[0].hooks[0].timeout = 300
+    writeFileSync(settings(), JSON.stringify(s))
+    await install({ AGENT_RADIO_HOOKS: '1' })
+    expect(read().hooks.PreToolUse[0].hooks[0].timeout).toBe(300)
   })
 
   it('creates settings.json when missing', async () => {

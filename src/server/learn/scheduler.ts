@@ -157,7 +157,7 @@ export class LearnScheduler {
         .from(learnPlays)
         .where(and(eq(learnPlays.stationId, st.id), inArray(learnPlays.status, OPEN_STATUSES)))
         .all()
-    if (src.type !== 'userplaylist') {
+    if (src.type !== 'userplaylist' || !st.musicOn) {
       if (rows().length) {
         await withStationLock(st.id, () => engine.flushMusic(st.id)).catch(() => {})
         closeOpenPlays(db, st.id, this.now())

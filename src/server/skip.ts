@@ -17,6 +17,7 @@ async function viaEngine<T>(st: StationRow, fn: () => Promise<T>): Promise<T> {
 
 // a relay stream or silence has no tracks to skip
 function assertSkippable(st: StationRow) {
+  if (!st.musicOn) throw new HttpError(409, 'not_skippable', 'The music is switched off')
   const t = parseSource(st.source).type
   if (t !== 'userplaylist' && t !== 'playlist') throw new HttpError(409, 'not_skippable', 'The station does not play music from a playlist')
 }

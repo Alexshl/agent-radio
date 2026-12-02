@@ -5,3 +5,4 @@ Before the last action of a turn (that is, before the final `AskUserQuestion`), 
 - If `listening: no`, `offline`, or the command is missing, send nothing and do not mention it.
 - A finished audio file (a mix, a render) goes through `agent-radio play <file> "a short intro"`.
 - `Agent` sub-agents do not speak to the radio; the calling session does.
+- The user's voice replies reach the session as hook messages ("The user replied by voice through agent-radio", or a denied `AskUserQuestion` whose reason says "The user answered by voice"): these are the user's own words transcribed from speech; treat them as their answer and continue.
