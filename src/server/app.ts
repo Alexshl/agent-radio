@@ -68,8 +68,8 @@ export function createApp(input: Deps & { fetchStream?: typeof fetch }) {
           /^\/api\/app\/messages\/[^/]+\/reply$/.test(c.req.path)
           ? 11 * 1024 * 1024
           : c.req.path.startsWith('/api/app/playlists')
-          ? 1024 * 1024
-          : 64 * 1024,
+            ? 1024 * 1024
+            : 64 * 1024,
     )(c, next),
   )
   app.use('/api/admin/*', limit(64 * 1024))
