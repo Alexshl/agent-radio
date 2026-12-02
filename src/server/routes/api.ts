@@ -15,15 +15,23 @@ import { HttpError, badRequest } from '../lib/http'
 import { newId, nowIso } from '../lib/ids'
 import { getSetting } from '../lib/settings'
 import { emitLive } from '../live'
+import { MAX_WAIT_SEC, waitReplies } from '../replies'
 import { airMessage, checkHourlyLimit } from '../say'
 import { changeSource } from '../source'
 import { levelFields, parseSource, sourceSchema, stationOfUser, userById } from '../stations'
+
+export const claudeSessionSchema = z
+  .string()
+  .max(100)
+  .regex(/^[A-Za-z0-9-]+$/)
 
 const sayBody = z.object({
   session: z.string().trim().min(1).max(200),
   host: z.string().trim().max(200).optional(),
   // longer text is cut, not refused: an agent summary that runs long should still be heard
   text: z.string().trim().min(1),
+  // the Claude Code session that sends this: voice replies to the message are handed back to it (GET /api/replies)
+  claude_session: claudeSessionSchema.optional(),
 })
 
 export function listenUrl(config: { publicUrl: string }, id: string, token: string) {
@@ -40,7 +48,13 @@ export interface Upload {
 }
 
 // multipart/form-data -> a temp file (streamed, never held in memory) + text fields. Throws 413 over `maxBytes`, 415 for a bad extension.
-export async function receiveUpload(req: Request, dir: string, maxBytes: number, exts: ReadonlySet<string> = AUDIO_EXT): Promise<Upload> {
+export async function receiveUpload(
+  req: Request,
+  dir: string,
+  maxBytes: number,
+  exts: ReadonlySet<string> = AUDIO_EXT,
+  fieldName = 'file',
+): Promise<Upload> {
   const contentType = req.headers.get('content-type') ?? ''
   if (!/^multipart\/form-data/i.test(contentType) || !req.body)
     throw badRequest('invalid_body', 'Expected multipart/form-data with a "file" field')
@@ -62,7 +76,7 @@ export async function receiveUpload(req: Request, dir: string, maxBytes: number,
     fields[name] = value
   })
   bb.on('file', (name, stream, info) => {
-    if (name !== 'file' || file) {
+    if (name !== fieldName || file) {
       stream.resume()
       return
     }
@@ -99,21 +113,21 @@ export function apiRoutes(deps: FullDeps) {
   const { db, config, icecast, limiter, media, airing } = deps
   const api = new Hono<AppEnv>()
   // agent routes only; the browser routes (/api/auth, /api/app, /api/admin) are mounted before this router
-  for (const path of ['/say', '/status', '/station/*', '/play', '/messages/*']) api.use(path, requireApiKey(db))
+  for (const path of ['/say', '/status', '/station/*', '/play', '/messages/*', '/replies']) api.use(path, requireApiKey(db))
 
   api.post('/say', async (c) => {
     const { keyId, userId } = c.get('auth')
     limiter.check(keyId)
     const parsed = sayBody.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) throw badRequest('invalid_body', 'Expected {session, host?, text<=2000}')
-    const { session, host } = parsed.data
+    const { session, host, claude_session: claudeSession } = parsed.data
     const text = parsed.data.text.length > 2000 ? `${parsed.data.text.slice(0, 1999)}…` : parsed.data.text
     // a key only ever reaches its own user's station
     const st = stationOfUser(db, userId)
     const user = userById(db, userId)
     if (!st || !user) throw new HttpError(404, 'no_station', 'No station for this user')
     db.update(apiKeys).set({ lastUsedAt: nowIso(), lastSession: session }).where(eq(apiKeys.id, keyId)).run()
-    const r = await airMessage(deps, { user, station: st, session, host: host ?? null, text })
+    const r = await airMessage(deps, { user, station: st, session, host: host ?? null, text, claudeSession })
     return c.json(r, r.status === 'queued' || r.status === 'waiting' ? 202 : 200)
   })
 
@@ -145,6 +159,16 @@ export function apiRoutes(deps: FullDeps) {
         listenUrl: listenUrl(config, st.id, st.listenToken),
       },
     })
+  })
+
+  // The inbox of a Claude Code session: voice replies that are 'new' become 'delivered' and are returned once. wait=1..120 holds the request until one arrives.
+  api.get('/replies', async (c) => {
+    const q = z
+      .object({ session: claudeSessionSchema, wait: z.coerce.number().min(0).max(MAX_WAIT_SEC).optional() })
+      .safeParse({ session: c.req.query('session'), wait: c.req.query('wait') })
+    if (!q.success) throw badRequest('invalid_query', `Expected ?session=<claude session id>&wait=0..${MAX_WAIT_SEC}`)
+    const replies = await waitReplies(db, c.get('auth').userId, q.data.session, q.data.wait ?? 0, c.req.raw.signal)
+    return c.json({ replies })
   })
 
   // Where a message stands: waiting | queued | on_air_queued | playing | played | skipped | failed (+ reason, startedAt, endedAt)
@@ -208,6 +232,7 @@ export function apiRoutes(deps: FullDeps) {
       const title = (up.fields.title ?? '').trim().slice(0, 200) || up.filename.replace(/\.[^.]+$/, '')
       const session = (up.fields.session ?? '').trim().slice(0, 200) || 'audio'
       const host = (up.fields.host ?? '').trim().slice(0, 200) || null
+      const claudeSession = claudeSessionSchema.safeParse((up.fields.claude_session ?? '').trim())
       const intro = (up.fields.intro ?? '').trim().slice(0, 2000)
 
       const ls = await deps.listeners.observe(st.id)
@@ -247,6 +272,7 @@ export function apiRoutes(deps: FullDeps) {
         clipPath: out,
         clipCreatedAt: nowIso(),
         note,
+        claudeSession: claudeSession.success ? claudeSession.data : null,
       }
       if (!heard) {
         db.insert(messages)

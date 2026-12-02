@@ -9,7 +9,7 @@
 # It can also add the voice-summary rule (client/claude-md-snippet*.md) to ~/.claude/CLAUDE.md: only after a y/N answer on the terminal or with
 # AGENT_RADIO_CLAUDE_MD=1, and only when the rule's heading is not in the file yet.
 # The "radio guard" hook script is installed to ~/.local/share/agent-radio/agent-radio-hook.sh; it is wired into ~/.claude/settings.json
-# (Stop + PreToolUse AskUserQuestion) only after a y/N answer on the terminal or with AGENT_RADIO_HOOKS=1 (backup first, idempotent).
+# (Stop, PreToolUse AskUserQuestion, PostToolUse, UserPromptSubmit; the last three also deliver the user's voice replies) only after a y/N answer on the terminal or with AGENT_RADIO_HOOKS=1 (backup first, idempotent).
 # Safe to run again: the command and the skill are replaced, an existing key is kept.
 set -eu
 
@@ -86,7 +86,9 @@ say "hook:    $HOOK_FILE"
 hook_manual() {
   say "hook:    not enabled. To enable, add to $SETTINGS:"
   say "         \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$HOOK_FILE stop\", \"timeout\": 10}]}],"
-  say "                    \"PreToolUse\": [{\"matcher\": \"AskUserQuestion\", \"hooks\": [{\"type\": \"command\", \"command\": \"$HOOK_FILE question\", \"timeout\": 10}]}]}"
+  say "                    \"PreToolUse\": [{\"matcher\": \"AskUserQuestion\", \"hooks\": [{\"type\": \"command\", \"command\": \"$HOOK_FILE question\", \"timeout\": 130}]}],"
+  say "                    \"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$HOOK_FILE post\", \"timeout\": 10}]}],"
+  say "                    \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"$HOOK_FILE prompt\", \"timeout\": 10}]}]}"
 }
 
 add_hooks=""
@@ -129,15 +131,27 @@ if not isinstance(hooks, dict):
     print("hook:    unexpected 'hooks' value in %s, left untouched" % path)
     sys.exit(1)
 changed = False
-for event, matcher, mode in (("Stop", None, "stop"), ("PreToolUse", "AskUserQuestion", "question")):
+for event, matcher, mode, timeout in (
+    ("Stop", None, "stop", 10),
+    ("PreToolUse", "AskUserQuestion", "question", 130),
+    ("PostToolUse", None, "post", 10),
+    ("UserPromptSubmit", None, "prompt", 10),
+):
     cmd = "%s %s" % (hook, mode)
     entries = hooks.setdefault(event, [])
     if not isinstance(entries, list):
         print("hook:    unexpected hooks.%s in %s, left untouched" % (event, path))
         sys.exit(1)
     if has(entries, cmd):
+        # the question hook waits for the reply up to ~2 minutes: an older, lower timeout is raised
+        if mode == "question":
+            for e in entries:
+                for h in (e.get("hooks") or []) if isinstance(e, dict) else []:
+                    if isinstance(h, dict) and h.get("command") == cmd and not (isinstance(h.get("timeout"), (int, float)) and h["timeout"] >= timeout):
+                        h["timeout"] = timeout
+                        changed = True
         continue
-    entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
+    entry = {"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]}
     if matcher:
         entry = {"matcher": matcher, **entry}
     entries.append(entry)

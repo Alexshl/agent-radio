@@ -1539,3 +1539,165 @@ button.rc-live.lag::after {
   border-color: var(--brand-soft-bd);
   color: var(--brand-primary);
 }
+
+/* ---- voice reply to a Claude Code session (components/VoiceReply.tsx) ---- */
+.rc-msg,
+.m-msg {
+  flex-wrap: wrap;
+}
+.vr {
+  flex: 0 0 100%;
+  min-width: 0;
+  margin-top: 2px;
+}
+.vr-btn {
+  height: 44px;
+  padding: 0 16px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.vr-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.vr-full {
+  width: 100%;
+}
+.vr-panel {
+  margin: 0;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background: var(--surface-sunken);
+  border-radius: var(--radius);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vr-panel.rec {
+  border-color: var(--danger-bd);
+  background: var(--danger-bg);
+}
+.vr-recrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.vr-grow {
+  flex: 1;
+  min-width: 0;
+}
+.vr-stop {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: 99px;
+  border: 0;
+  background: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 0 0 6px color-mix(in oklch, var(--danger) 20%, transparent);
+}
+.vr-stop i {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: #fff;
+}
+.vr-timer {
+  font-size: 22px;
+  font-weight: 650;
+}
+.vr-timer span {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.vr-lvl {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  margin-top: 4px;
+}
+.vr-lvl b {
+  width: 4px;
+  border-radius: 2px;
+  background: var(--danger);
+}
+.vr-hint {
+  font-size: 12.5px;
+}
+.vr-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.vr-text {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  font: 16px / 1.4 var(--font-ui);
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+}
+.vr-text:focus-visible,
+.vr-stop:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.vr-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vr-acts .btn {
+  flex: 1 1 140px;
+}
+.vr-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 1px solid;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.vr-badge::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: currentColor;
+}
+.vr-badge.wait {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: var(--warning-bd);
+}
+.vr-badge.ok {
+  color: var(--success);
+  background: var(--success-bg);
+  border-color: var(--success-bd);
+}
+.vr-badge.err {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: var(--danger-bd);
+}
+.vr-quote {
+  border-left: 3px solid var(--success-bd);
+  padding-left: 10px;
+  overflow-wrap: anywhere;
+}

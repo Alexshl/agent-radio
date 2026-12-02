@@ -18,7 +18,7 @@ const SAFE_INPUT = ['-protocol_whitelist', 'file', '-format_whitelist', INPUT_FO
 export const PROBE_TIMEOUT_MS = 20_000
 export const FFMPEG_TIMEOUT_MS = 120_000
 
-function run(bin: string, args: string[], timeoutMs: number): Promise<string> {
+export function run(bin: string, args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     // a stuck or hostile file cannot hold the process for long: SIGKILL at the deadline
     const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, killSignal: 'SIGKILL' })

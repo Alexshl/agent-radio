@@ -21,6 +21,8 @@ export const users = sqliteTable(
     // summary language the agent writes in: uk | ru | en | lv | et | lt | de | sv (SUMMARY_LANGS in server/lang.ts)
     lang: text('lang').notNull().default('uk'),
     speakSession: integer('speak_session', { mode: 'boolean' }).notNull().default(true),
+    // a message in another language than `lang` is translated into it before the voice reads it
+    translateMessages: integer('translate_messages', { mode: 'boolean' }).notNull().default(true),
     // speech rate multiplier 0.8..1.6
     speechRate: real('speech_rate').notNull().default(1),
     // "Learn language" mode: the app queues the songs of the user's playlist itself and says who sings before some of them.
@@ -71,6 +73,8 @@ export const stations = sqliteTable('stations', {
   voiceGainDb: real('voice_gain_db').notNull().default(0),
   trackGainDb: real('track_gain_db').notNull().default(0),
   chime: integer('chime', { mode: 'boolean' }).notNull().default(true),
+  // music switch: off = only voice is on air (the engine gets silence, the stored source stays)
+  musicOn: integer('music_on', { mode: 'boolean' }).notNull().default(true),
   // learn mode: JSON {playlistId, order, bag: [track ids still to play], cursor} (the shuffle bag survives restarts) and the every-N counter
   learnBag: text('learn_bag'),
   learnCounter: integer('learn_counter').notNull().default(0),
@@ -90,6 +94,8 @@ export const messages = sqliteTable(
     session: text('session').notNull(),
     host: text('host'),
     text: text('text').notNull(),
+    // the translation into the user's language that was actually spoken (`text` keeps the original); null = spoken as is
+    spokenText: text('spoken_text'),
     // waiting (held until a listener reconnects) | queued (slow voice still synthesizing) | onair (pushed to the engine, not started yet) |
     // playing | aired (= played to the end) | skipped | failed
     status: text('status').notNull(),
@@ -108,9 +114,34 @@ export const messages = sqliteTable(
     attempts: integer('attempts').notNull().default(0),
     // why a message was not played: nobody_listening | expired | tts_failed | push_failed | not_started | engine_restarted
     reason: text('reason'),
+    // the Claude Code session that sent the message (voice replies are delivered back to it); never shown to the browser
+    claudeSession: text('claude_session'),
     createdAt: text('created_at').notNull(),
   },
   (t) => [index('messages_user_created').on(t.userId, t.createdAt)],
+)
+
+// Voice replies to a Claude Code session: dictated in the browser, transcribed, fetched by a hook of that session (GET /api/replies).
+// transcribing | draft (transcribed, the owner has not pressed Send) | new (text ready, waiting for the session) | delivered | failed (transcription failed, the audio is kept for a retry) | expired | cancelled
+export const replies = sqliteTable(
+  'replies',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    messageId: text('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    claudeSession: text('claude_session').notNull(),
+    text: text('text'),
+    audioPath: text('audio_path'),
+    status: text('status').notNull(),
+    error: text('error'),
+    createdAt: text('created_at').notNull(),
+    deliveredAt: text('delivered_at'),
+  },
+  (t) => [index('replies_session_status').on(t.claudeSession, t.status)],
 )
 
 // Browser sessions: only sha256 of the cookie token is stored.
@@ -171,6 +202,10 @@ export const presets = sqliteTable('presets', {
   description: text('description').notNull().default(''),
   url: text('url').notNull(),
   position: integer('position').notNull().default(0),
+  // health check (presets-health.ts): 'ok' | 'fail' | 'unknown'; presets with fail_count >= 2 are hidden from users
+  status: text('status').notNull().default('unknown'),
+  failCount: integer('fail_count').notNull().default(0),
+  checkedAt: integer('checked_at'),
 })
 
 // The shared music library index (paths are relative to MUSIC_DIR, '/'-separated).
