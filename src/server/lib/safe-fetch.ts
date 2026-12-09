@@ -118,6 +118,9 @@ export const nodeTransport: Transport = (url, pinned, headers, { timeoutMs }) =>
           else cb(null, pinned.address, pinned.family)
         },
         timeout: timeoutMs,
+        // stream servers often end the status line with a bare LF (e.g. streamabc for sunshine live): the strict parser rejects
+        // that ("Missing expected CR"), browsers, curl and VLC accept it. The relay only passes audio bytes through.
+        insecureHTTPParser: true,
       },
       (res) => {
         // idle timeout once the stream runs
