@@ -24,9 +24,19 @@ enum StreamLink {
     }
 
     /// Same URL with a cache-busting `_` query item so no proxy or cache serves old data.
+    /// one random id per install, sent as pid= on every stream request so the server can tell this player's connections apart
+    static let playerId: String = {
+        let key = "player-id"
+        if let id = UserDefaults.standard.string(forKey: key) { return id }
+        let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
+
     static func fresh(_ url: URL, now: Date = Date()) -> URL {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        var items = (comps.queryItems ?? []).filter { $0.name != "_" }
+        var items = (comps.queryItems ?? []).filter { $0.name != "_" && $0.name != "pid" }
+        items.append(URLQueryItem(name: "pid", value: playerId))
         items.append(URLQueryItem(name: "_", value: String(Int(now.timeIntervalSince1970 * 1000))))
         comps.queryItems = items
         return comps.url ?? url

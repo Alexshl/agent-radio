@@ -20,6 +20,16 @@ struct AgentRadioApp: App {
         }
         vr.resumeRadio = { [weak player] in player?.play() }
         _reply = StateObject(wrappedValue: vr)
+        // player diagnostics to the server, like the web player: every 15 s, what the in-app log gained
+        Task { @MainActor [weak player, weak store] in
+            while true {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard let player, let api = store?.currentApi else { continue }
+                let batch = player.log.takePending()
+                if batch.isEmpty { continue }
+                do { try await api.diag(batch) } catch { player.log.putBack(batch) }
+            }
+        }
     }
 
     var body: some Scene {
