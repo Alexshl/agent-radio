@@ -181,6 +181,12 @@ struct Api {
         _ = try await request("PATCH", "app/settings", body: B(musicGainDb: music, voiceGainDb: voice))
     }
 
+    func diag(_ events: [(t: Double, msg: String)]) async throws {
+        struct E: Encodable { let t: Double; let type: String; let data: [String: String] }
+        struct B: Encodable { let events: [E] }
+        _ = try await request("POST", "app/diag", body: B(events: events.map { E(t: $0.t, type: "ios", data: ["msg": String($0.msg.prefix(300))]) }))
+    }
+
     func replay(count: Int) async throws -> ReplayResult {
         struct B: Encodable { let count: Int }
         return try JSONDecoder().decode(ReplayResult.self, from: try await request("POST", "app/history/replay", body: B(count: count)))

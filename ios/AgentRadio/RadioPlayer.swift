@@ -170,8 +170,19 @@ final class RadioPlayer: NSObject, ObservableObject {
         }
     }
 
+    /// buffer ahead and what the access log saw, for the diagnostics
+    private var netInfo: String {
+        guard let item else { return "no item" }
+        let ahead = item.loadedTimeRanges.last.map { r -> Double in
+            let e = CMTimeGetSeconds(CMTimeRangeGetEnd(r.timeRangeValue)); return e - CMTimeGetSeconds(item.currentTime())
+        } ?? 0
+        let ev = item.accessLog()?.events.last
+        return String(format: "ahead=%.1fs stalls=%d observed=%.0fkbps bytes=%lld", ahead, ev?.numberOfStalls ?? -1,
+                      (ev?.observedBitrate ?? 0) / 1000, ev?.numberOfBytesTransferred ?? -1)
+    }
+
     private func itemProblem(_ label: String, detail: String?) {
-        log.add("\(label)\(detail.map { ": \($0)" } ?? "")")
+        log.add("\(label)\(detail.map { ": \($0)" } ?? ""), \(netInfo)")
         if wantsPlaying { scheduleRetry(label) }
     }
 
@@ -233,7 +244,7 @@ final class RadioPlayer: NSObject, ObservableObject {
                 try? await Task.sleep(nanoseconds: Self.stuckWaitingSeconds * 1_000_000_000)
                 guard !Task.isCancelled, let self else { return }
                 if self.wantsPlaying && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
-                    self.log.add("stuck waiting > \(Self.stuckWaitingSeconds)s")
+                    self.log.add("stuck waiting > \(Self.stuckWaitingSeconds)s, \(self.netInfo), reason=\(self.player.reasonForWaitingToPlay?.rawValue ?? "-")")
                     self.scheduleRetry("stuck waiting")
                 }
             }
