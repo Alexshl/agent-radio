@@ -144,6 +144,7 @@ final class RemoteStore: NSObject, ObservableObject {
         do {
             let r = try await api.radio()
             radio = r
+            player?.loURL = r.station.listenLoUrl.flatMap(StreamLink.parse)
             if let url = StreamLink.parse(r.station.listenUrl), player?.streamURL != url {
                 player?.saveURL(url.absoluteString)
             }

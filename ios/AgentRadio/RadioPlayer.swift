@@ -13,6 +13,48 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     let log = EventLog()
 
+    // MARK: stream quality (docs/stream-quality.md): auto | high | low
+    enum Quality: String, CaseIterable { case auto, high, low }
+    @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "stream-quality") ?? "") ?? .auto {
+        didSet {
+            UserDefaults.standard.set(quality.rawValue, forKey: "stream-quality")
+            log.add("quality \(quality.rawValue)")
+            if wantsPlaying { startFresh("quality changed") }
+        }
+    }
+    /// the light stream; nil when the server has none
+    var loURL: URL?
+    /// auto mode is on the light stream now
+    @Published private(set) var autoLight = false
+    @Published private(set) var playingLight = false
+    private var drops: [Date] = []
+    private var lastDrop: Date?
+    private static let troubleCount = 2, troubleWindow: TimeInterval = 60, recover: TimeInterval = 300
+
+    /// the start of a reconnect episode; 2 within 60 s move auto to the light stream
+    private func registerDrop() {
+        let now = Date()
+        lastDrop = now
+        guard quality == .auto, loURL != nil, !autoLight else { return }
+        drops = drops.filter { now.timeIntervalSince($0) < Self.troubleWindow } + [now]
+        if drops.count >= Self.troubleCount {
+            autoLight = true
+            drops = []
+            log.add("auto: switching to the light stream")
+        }
+    }
+
+    private func chooseURL(_ base: URL) -> URL {
+        guard let lo = loURL else { playingLight = false; return base }
+        if quality == .auto, autoLight, let last = lastDrop, Date().timeIntervalSince(last) >= Self.recover {
+            autoLight = false
+            log.add("auto: 5 quiet minutes, back to the main stream")
+        }
+        let light = quality == .low || (quality == .auto && autoLight)
+        playingLight = light
+        return light ? lo : base
+    }
+
     private static let keychainAccount = "stream-url"
     private static let stuckWaitingSeconds: UInt64 = 10
 
@@ -111,7 +153,7 @@ final class RadioPlayer: NSObject, ObservableObject {
         }
         teardownItem()
 
-        let newItem = AVPlayerItem(url: StreamLink.fresh(base))
+        let newItem = AVPlayerItem(url: StreamLink.fresh(chooseURL(base)))
         newItem.preferredForwardBufferDuration = 2
         let output = AVPlayerItemMetadataOutput(identifiers: nil)
         output.setDelegate(self, queue: .main)
@@ -138,7 +180,7 @@ final class RadioPlayer: NSObject, ObservableObject {
         player.replaceCurrentItem(with: newItem)
         player.play()
         startedAt = Date()
-        log.add("start fresh (\(reason)), host=\(base.host ?? "?"), attempt=\(attempt)")
+        log.add("start fresh (\(reason)), host=\(base.host ?? "?"), \(playingLight ? "light" : "main"), attempt=\(attempt)")
     }
 
     private func teardownItem() {
@@ -159,6 +201,7 @@ final class RadioPlayer: NSObject, ObservableObject {
     private func scheduleRetry(_ reason: String, quick: Bool = false) {
         guard wantsPlaying else { releaseBackground(); return }
         retryTask?.cancel()
+        if attempt == 0 && !quick { registerDrop() }
         // a phone call can hold the session for a moment after it ends: retry activation every 0.5-1 s first
         let delay = quick && attempt < 8 ? (attempt < 2 ? 0.5 : 1.0) : PlaybackPolicy.backoff(attempt: attempt)
         attempt += 1
