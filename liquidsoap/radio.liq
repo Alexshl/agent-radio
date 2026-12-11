@@ -108,8 +108,9 @@ def music_source(spec, music_q, skip_reg, relay_reg, hold) =
     # after an error the url is reset to the original one, so the reconnect re-resolves the redirect instead of reusing an expired token
     #
     # Lazy lag cushion: the relay starts after a short prebuffer (buffer=2.5 s) but the buffer may grow up to max=300 s.
-    # It grows whenever the station does not pull it, because the network side keeps filling it at real time:
-    #  - hold() is true (nobody listens to the mount: player paused, phone call, voice reply recording; set by the app, /station/set_hold);
+    # It grows while the station does not pull it and the network side keeps filling it at real time (an agent file plays). Holds:
+    #  - hold() is true (nobody listens to the mount; set by the app, /station/set_hold): the input is stopped as well, so the cushion keeps
+    #    what was buffered but does not grow, and nothing is downloaded for nobody;
     #  - an agent file plays: track_out of the final fallback is selected, `mixed` (and so this source) is not pulled (checked on 2.4.6).
     # While the music is pulled again it plays from where it stopped (no skip, no resampling), so it runs behind live by what was held.
     # During a network outage the cushion plays out, the dropout is not heard; when it is empty mksafe gives silence, as before.
@@ -119,7 +120,16 @@ def music_source(spec, music_q, skip_reg, relay_reg, hold) =
     original = spec.url ?? ""
     inp = input.http(poll_delay=5.0, user_agent=relay_user_agent, original)
     inp.on_error(synchronous=false, fun (_) -> inp.set_url(original))
-    relay_reg(fun () -> inp.stop())
+    # nobody listens (hold): the download stops too, nothing is fetched for an empty mount. What is already buffered stays and plays first
+    # when a listener is back (the music goes on from where it stopped), then the input reconnects at live.
+    replaced = ref(false)
+    relay_reg(fun () -> begin replaced := true; inp.stop() end)
+    thread.run(every=1.0, fun () -> begin
+      if not replaced() then
+        if hold() and inp.is_started() then inp.stop()
+        elsif not hold() and not inp.is_started() then inp.start() end
+      end
+    end)
     buf = buffer(buffer=2.5, max=300.0, fallible=true, inp)
     mksafe(switch(track_sensitive=false, [(hold, (blank() : source)), ({true}, (buf : source))]))
   elsif t == "playlist" then
