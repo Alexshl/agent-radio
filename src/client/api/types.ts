@@ -60,6 +60,8 @@ export interface Radio {
     listenUrl: string
     m3uUrl: string
     webStreamPath: string
+    // the light (AAC) stream of the same station, same token
+    webStreamLoPath?: string
   }
   settings: {
     voice: string | null

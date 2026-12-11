@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { Config } from '../config'
 import type { Db } from '../db/client'
 import { safeEqual } from '../lib/api-keys'
+import { MOUNT_LO } from '../icecast'
 import { HttpError, notFound } from '../lib/http'
 import { STATION_ID, stationById } from '../stations'
 
@@ -9,7 +10,8 @@ export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = f
   const stream = new Hono()
 
   stream.get('/:file', async (c) => {
-    const m = /^([a-z0-9]+)\.(mp3|m3u)$/.exec(c.req.param('file'))
+    // <id>.mp3 | <id>.m3u | <id>-lo.aac (the light mount)
+    const m = /^([a-z0-9]+)(-lo\.aac|\.mp3|\.m3u)$/.exec(c.req.param('file'))
     const id = m?.[1]
     const ext = m?.[2]
     if (!id || !STATION_ID.test(id)) throw notFound()
@@ -18,7 +20,7 @@ export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = f
     // unknown station and wrong token look the same
     if (!st || !safeEqual(st.listenToken, k)) throw notFound()
 
-    if (ext === 'm3u') {
+    if (ext === '.m3u') {
       const body = `#EXTM3U\n#EXTINF:-1,agent-radio\n${config.publicUrl}/stream/${id}.mp3?k=${encodeURIComponent(st.listenToken)}\n`
       return c.body(body, 200, { 'Content-Type': 'audio/x-mpegurl', 'Cache-Control': 'no-store' })
     }
@@ -28,7 +30,7 @@ export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = f
     c.req.raw.signal.addEventListener('abort', () => ctrl.abort(), { once: true })
     let upstream: Response
     try {
-      upstream = await fetchImpl(`${config.icecastUrl}/${id}`, { signal: ctrl.signal })
+      upstream = await fetchImpl(`${config.icecastUrl}/${id}${ext === '-lo.aac' ? MOUNT_LO : ''}`, { signal: ctrl.signal })
     } catch {
       throw new HttpError(503, 'engine_unavailable', 'Stream is not available', { 'Retry-After': '5' })
     }
@@ -55,7 +57,7 @@ export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = f
     return new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': upstream.headers.get('content-type') ?? 'audio/mpeg',
+        'Content-Type': upstream.headers.get('content-type') ?? (ext === '-lo.aac' ? 'audio/aac' : 'audio/mpeg'),
         'Cache-Control': 'no-store, no-transform',
         'X-Accel-Buffering': 'no',
         'icy-name': 'agent-radio',

@@ -13,6 +13,7 @@ import {
   type PlayerSource,
   VOLUME_KEY,
 } from './player-controller'
+import { QUALITY_KEY } from './stream-quality'
 
 class FakeAudio implements AudioLike {
   src = ''
@@ -984,5 +985,164 @@ describe('player id', () => {
     ctl.toggle({ ...live, src: '/stream/x.mp3?k=tok' })
     await tick()
     expect(audio.src).toBe('/stream/x.mp3?k=tok&pid=abc123def456')
+  })
+})
+
+describe('stream quality (per device)', () => {
+  const liveQ: PlayerSource = { ...live, srcLo: '/stream/x-lo.aac' }
+
+  function makeQ(stored?: string) {
+    const audio = new FakeAudio()
+    let now = 0
+    const queue: { at: number; fn: () => void; id: number }[] = []
+    let seq = 0
+    const timers = {
+      set: (fn: () => void, ms: number) => {
+        queue.push({ at: now + ms, fn, id: ++seq })
+        return seq
+      },
+      clear: (id: unknown) => {
+        const i = queue.findIndex((q) => q.id === id)
+        if (i >= 0) queue.splice(i, 1)
+      },
+      now: () => now,
+    }
+    const advance = async (ms: number) => {
+      const end = now + ms
+      for (;;) {
+        queue.sort((a, b) => a.at - b.at)
+        const q = queue[0]
+        if (!q || q.at > end) break
+        queue.shift()
+        now = q.at
+        q.fn()
+        await tick()
+      }
+      now = end
+    }
+    const store = new Map<string, string>(stored ? [[QUALITY_KEY, stored]] : [])
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) }
+    return { audio, store, advance, ctl: new PlayerController(audio, storage, timers) }
+  }
+
+  // the stream breaks once (an 'error' event); the controller re-opens it after the pause
+  const drop = async (m: ReturnType<typeof makeQ>) => {
+    m.audio.emit('error')
+    await m.advance(1000)
+    m.audio.emit('playing')
+  }
+
+  it('defaults to auto on the main stream; the choice is remembered', async () => {
+    const m = makeQ()
+    expect(m.ctl.getState()).toMatchObject({ quality: 'auto', activeQuality: 'high' })
+    m.ctl.toggle(liveQ)
+    await tick()
+    expect(m.audio.src).toBe('/stream/x.mp3')
+    m.ctl.setQuality('low')
+    expect(m.store.get(QUALITY_KEY)).toBe('low')
+    await tick()
+    expect(m.audio.src).toMatch(/^\/stream\/x-lo\.aac\?_r=\d+$/)
+    expect(m.ctl.getState().activeQuality).toBe('low')
+    expect(makeQ('low').ctl.getState().quality).toBe('low')
+    expect(makeQ('junk').ctl.getState().quality).toBe('auto')
+  })
+
+  it('a blocked storage does not break the choice', () => {
+    const audio = new FakeAudio()
+    const bad = {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('blocked')
+      },
+    }
+    const ctl = new PlayerController(audio, bad)
+    expect(ctl.getState().quality).toBe('auto')
+    ctl.setQuality('high')
+    expect(ctl.getState().quality).toBe('high')
+  })
+
+  it('high stays on the main stream, low starts on the light one; a source without a light variant is unaffected', async () => {
+    const m = makeQ('low')
+    m.ctl.toggle(liveQ)
+    await tick()
+    expect(m.audio.src).toBe('/stream/x-lo.aac')
+    m.ctl.toggle(liveQ)
+    m.ctl.toggle(live)
+    await tick()
+    expect(m.audio.src).toBe('/stream/x.mp3')
+    expect(m.ctl.getState().activeQuality).toBe('high')
+  })
+
+  it('auto: one drop stays high, a second drop within 60 s goes light', async () => {
+    const m = makeQ()
+    m.ctl.toggle(liveQ)
+    await tick()
+    m.audio.emit('playing')
+    await drop(m)
+    expect(m.audio.src).toMatch(/^\/stream\/x\.mp3\?_r=\d+$/)
+    expect(m.ctl.getState().activeQuality).toBe('high')
+    await m.advance(30_000)
+    await drop(m)
+    expect(m.audio.src).toMatch(/^\/stream\/x-lo\.aac\?_r=\d+$/)
+    expect(m.ctl.getState()).toMatchObject({ quality: 'auto', activeQuality: 'low' })
+  })
+
+  it('auto: drops more than 60 s apart do not switch', async () => {
+    const m = makeQ()
+    m.ctl.toggle(liveQ)
+    await tick()
+    m.audio.emit('playing')
+    await drop(m)
+    await m.advance(61_000)
+    await drop(m)
+    await m.advance(61_000)
+    await drop(m)
+    expect(m.ctl.getState().activeQuality).toBe('high')
+  })
+
+  it('auto: back to the main stream after 5 quiet minutes, with a normal re-open', async () => {
+    const m = makeQ()
+    m.ctl.toggle(liveQ)
+    await tick()
+    m.audio.emit('playing')
+    await drop(m)
+    await drop(m)
+    expect(m.ctl.getState().activeQuality).toBe('low')
+    await m.advance(4 * 60_000)
+    expect(m.ctl.getState().activeQuality).toBe('low')
+    await m.advance(61_000)
+    expect(m.ctl.getState().activeQuality).toBe('high')
+    expect(m.audio.src).toMatch(/^\/stream\/x\.mp3\?_r=\d+$/)
+  })
+
+  it('auto: a drop on the light stream postpones the way back', async () => {
+    const m = makeQ()
+    m.ctl.toggle(liveQ)
+    await tick()
+    m.audio.emit('playing')
+    await drop(m)
+    await drop(m)
+    await m.advance(3 * 60_000)
+    await drop(m)
+    await m.advance(3 * 60_000)
+    expect(m.ctl.getState().activeQuality).toBe('low')
+    await m.advance(2 * 60_000 + 1000)
+    expect(m.ctl.getState().activeQuality).toBe('high')
+  })
+
+  it('high and low never switch by themselves', async () => {
+    const m = makeQ('high')
+    m.ctl.toggle(liveQ)
+    await tick()
+    m.audio.emit('playing')
+    await drop(m)
+    await drop(m)
+    await drop(m)
+    expect(m.audio.src).toMatch(/^\/stream\/x\.mp3\?_r=\d+$/)
+    m.ctl.setQuality('low')
+    await m.advance(10 * 60_000)
+    expect(m.ctl.getState().activeQuality).toBe('low')
   })
 })

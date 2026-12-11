@@ -73,9 +73,12 @@ export function listenLinks(config: FullDeps['config'], st: StationRow) {
   const q = `k=${st.listenToken}`
   return {
     listenUrl: `${config.publicUrl}/stream/${st.id}.mp3?${q}`,
+    listenLoUrl: `${config.publicUrl}/stream/${st.id}-lo.aac?${q}`,
     m3uUrl: `${config.publicUrl}/stream/${st.id}.m3u?${q}`,
     // same-origin URL for the in-browser player
     webStreamPath: `/stream/${st.id}.mp3?${q}`,
+    // the light stream (AAC, for a weak connection): the same token, see docs/stream-quality.md
+    webStreamLoPath: `/stream/${st.id}-lo.aac?${q}`,
   }
 }
 

@@ -163,7 +163,7 @@ Memory of the sidecar: about 3 GB with StyleTTS2 + Silero loaded, about 7.5 GB w
 
 ### Streams
 
-`GET /stream/<stationId>.mp3?k=<listenToken>` and `.m3u`. A wrong token answers 404. "Change link" in the UI makes a new token.
+`GET /stream/<stationId>.mp3?k=<listenToken>` and `.m3u`. A light AAC stream (64 kbps, `STREAM_LO_BITRATE`) for weak connections is at `/stream/<stationId>-lo.aac?k=<listenToken>`, see `docs/stream-quality.md`. A wrong token answers 404. "Change link" in the UI makes a new token.
 
 ## Deploy without dropping listeners
 

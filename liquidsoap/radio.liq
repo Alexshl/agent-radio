@@ -36,8 +36,10 @@ relay_user_agent = environment.get(default="VLC/3.0.20 LibVLC/3.0.20", "RELAY_US
 # seconds of the fade down / up
 duck_fade = float_of_string(environment.get(default="0.5", "DUCK_FADE"))
 stream_bitrate = int_of_string(environment.get(default="192", "STREAM_BITRATE"))
+# the light mount /<id>-lo (AAC-LC, for a weak connection): a player picks it by its URL (/stream/<id>-lo.aac)
+stream_lo_bitrate = int_of_string(environment.get(default="64", "STREAM_LO_BITRATE"))
 
-# id -> {set_source, voice, out}
+# id -> {set_source, voice, out, out_lo}
 stations = ref([])
 
 # delivery confirmation: message id -> (state, started, ended); state is queued | playing | done, times are unix seconds.
@@ -250,6 +252,11 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     %mp3(bitrate=stream_bitrate, samplerate=44100, stereo=true),
     host=icecast_host, port=icecast_port, password=icecast_password,
     mount="/#{id}", name="agent-radio #{id}", mksafe(limited))
+  # the same audio and titles (the [HH:MM] marker too), encoded a second time for the light mount
+  out_lo = output.icecast(
+    %fdkaac(channels=2, samplerate=44100, bitrate=stream_lo_bitrate, aot="mpeg4_aac_lc", transmux="adts"),
+    host=icecast_host, port=icecast_port, password=icecast_password, format="audio/aac", send_icy_metadata=true,
+    mount="/#{id}-lo", name="agent-radio #{id} (light)", mksafe(limited))
   def set_source(spec) =
     stop_relay()()
     stop_relay := fun () -> ()
@@ -267,7 +274,7 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     stop_relay()()
     stop_relay := fun () -> ()
   end
-  {set_source=set_source, stop=stop, voice=voice_q, music_push=music_push, music_flush=music_flush, music_length=music_length, music_skip=music_skip, music_previous=music_previous, history=history, track=track_q, duck=duck, hold=hold, set_levels=set_levels, levels=levels, out=out}
+  {set_source=set_source, stop=stop, voice=voice_q, music_push=music_push, music_flush=music_flush, music_length=music_length, music_skip=music_skip, music_previous=music_previous, history=history, track=track_q, duck=duck, hold=hold, set_levels=set_levels, levels=levels, out=out, out_lo=out_lo}
 end
 
 def reply(resp, status, data) =
@@ -314,6 +321,7 @@ harbor.http.register(port=control_port, method="POST", "/station/remove", handle
     s = list.assoc(x.id, stations())
     s.stop()
     s.out.shutdown()
+    s.out_lo.shutdown()
     stations := list.assoc.remove(x.id, stations())
     reply(resp, 200, {ok=true})
   else

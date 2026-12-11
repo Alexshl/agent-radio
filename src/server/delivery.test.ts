@@ -316,6 +316,11 @@ describe('internal endpoints', () => {
     expect(await check(`/stream/${station.id}.mp3?k=${station.listenToken}`)).toBe(200)
     expect(await check(`/stream/${station.id}.mp3?k=wrong`)).toBe(404)
     expect(await check(`/stream/${station.id}.mp3`)).toBe(404)
+    // the light stream: same token, only the -lo.aac pairing
+    expect(await check(`/stream/${station.id}-lo.aac?k=${station.listenToken}`)).toBe(200)
+    expect(await check(`/stream/${station.id}-lo.aac?k=wrong`)).toBe(404)
+    expect(await check(`/stream/${station.id}-lo.mp3?k=${station.listenToken}`)).toBe(404)
+    expect(await check(`/stream/${station.id}.aac?k=${station.listenToken}`)).toBe(404)
     expect(await check(`/stream/nosuchstation.mp3?k=${station.listenToken}`)).toBe(404)
     expect(await check(`/stream/${station.id}.m3u?k=${station.listenToken}`)).toBe(404)
     expect(await check('/api/status')).toBe(404)

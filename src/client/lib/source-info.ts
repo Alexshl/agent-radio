@@ -30,6 +30,7 @@ export function liveSource(r: Radio): PlayerSource {
     key: 'live',
     kind: 'live',
     src: r.station.webStreamPath,
+    srcLo: r.station.webStreamLoPath,
     title: S.player.liveTitle(sourceInfo(r).name),
     subtitle: S.player.live,
     href: '/',

@@ -650,6 +650,12 @@ select.inp {
   min-width: 0;
   accent-color: var(--brand-primary);
 }
+.ar-pbar .pb-q {
+  width: auto;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+}
 .ar-pbar .pb-time {
   font-size: 12px;
   min-width: 36px;

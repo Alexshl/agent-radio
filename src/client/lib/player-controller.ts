@@ -1,6 +1,8 @@
 // The one audio controller of the app: a single audio element, one source at a time. Plain TypeScript (no React, no DOM types beyond the
 // small AudioLike surface), so it is tested with a fake element; components read it through useSyncExternalStore (components/Player.tsx).
 
+import { AUTO_RECOVER_MS, parseQuality, QUALITY_KEY, type QualitySetting, recordTrouble, recoverDue } from './stream-quality'
+
 export type SourceKind = 'live' | 'track' | 'voice'
 
 export interface PlayerSource {
@@ -9,6 +11,8 @@ export interface PlayerSource {
   kind: SourceKind
   // same-origin URL of the stream / file
   src: string
+  // live stream: the light (AAC) variant of the same stream; without it the quality setting has no effect
+  srcLo?: string
   title: string
   subtitle?: string
   // the page the source belongs to (shown as the "перейти" link of the bar)
@@ -29,6 +33,9 @@ export interface PlayerState {
   reconnecting: boolean
   // live stream only: seconds the audio is behind the live edge (buffered end - current time); 0 when unknown
   lag: number
+  // the device's quality setting, and the stream a live source is on now (auto: the light one after repeated trouble)
+  quality: QualitySetting
+  activeQuality: 'high' | 'low'
 }
 
 export interface Timers {
@@ -122,6 +129,14 @@ export function withCacheBust(src: string, n: number, pid: string | null = null)
 // icecast (User-Agent suffix), so the server counts players, not connections (a Safari tab opens 2 connections per start and reconnects often).
 export const PLAYER_ID_KEY = 'ar-player-id'
 
+function loadQuality(storage: StorageLike | null): QualitySetting {
+  try {
+    return parseQuality(storage?.getItem(QUALITY_KEY))
+  } catch {
+    return 'auto'
+  }
+}
+
 export function getPlayerId(storage: StorageLike | null): string {
   try {
     const old = storage?.getItem(PLAYER_ID_KEY)
@@ -167,6 +182,11 @@ export class PlayerController {
   private ownPause = false
   // a real 'stalled' event with no progress since (a 'waiting' alone is not one: a call or dictation also causes it)
   private stalledSeen = false
+  // auto quality: drops of the live stream (times), the last drop, and the timer that tries the main stream again
+  private troubles: number[] = []
+  private lastTroubleAt = 0
+  private autoLow = false
+  private recoverTimer: unknown = null
   onError: ((source: PlayerSource) => void) | null = null
   // diagnostics hook (lib/diag.ts): interrupt() / resumeNow() report here
   onTrace: ((type: string, data?: Record<string, unknown>) => void) | null = null
@@ -196,6 +216,8 @@ export class PlayerController {
       muted: v.muted,
       reconnecting: false,
       lag: 0,
+      quality: loadQuality(storage),
+      activeQuality: 'high',
     }
     audio.volume = v.volume
     audio.muted = v.muted
@@ -434,6 +456,7 @@ export class PlayerController {
     if (!this.state.reconnecting) {
       this.droppedAt = this.timers.now()
       this.attempts = 0
+      this.noteTrouble()
     }
     if (this.timers.now() - this.droppedAt > RECONNECT_GIVE_UP_MS) {
       this.stop()
@@ -454,13 +477,14 @@ export class PlayerController {
   private reopen() {
     const cur = this.state.current
     if (cur?.kind !== 'live') return
+    this.settleAuto()
     const token = ++this.token
     this.needFresh = false
     this.set({ lag: 0 })
     // the previous connection is closed first; this pause is our own (not a system interruption)
     if (!this.audio.paused) this.ownPause = true
     this.release()
-    this.audio.src = withCacheBust(cur.src, this.timers.now(), this.pid)
+    this.audio.src = withCacheBust(this.pickSrc(cur), this.timers.now(), this.pid)
     this.audio.load()
     this.audio.play().then(
       () => {
@@ -486,6 +510,85 @@ export class PlayerController {
     if (cur?.kind !== 'live') return
     if (this.interrupted) return this.resumeNow()
     if (this.state.playing || this.state.loading || this.state.reconnecting || !this.audio.paused) {
+      this.clearRetry()
+      this.reopen()
+    }
+  }
+
+  // ---- stream quality (per device, see lib/stream-quality.ts) ----
+
+  // the URL a live source plays now: the light one when chosen, or when auto went light
+  private pickSrc(source: PlayerSource): string {
+    const low = this.state.quality === 'low' || (this.state.quality === 'auto' && this.autoLow)
+    return low && source.srcLo ? source.srcLo : source.src
+  }
+
+  private syncActive() {
+    const cur = this.state.current
+    const low = !!cur?.srcLo && (this.state.quality === 'low' || (this.state.quality === 'auto' && this.autoLow))
+    const activeQuality = low ? 'low' : 'high'
+    if (activeQuality !== this.state.activeQuality) this.set({ activeQuality })
+  }
+
+  // a drop of the live stream: AUTO_TROUBLE_COUNT of them within AUTO_TROUBLE_WINDOW_MS switch auto to the light stream (the re-open that
+  // follows the drop already uses it); a drop while on the light stream only postpones the way back
+  private noteTrouble() {
+    if (this.state.quality !== 'auto') return
+    const now = this.timers.now()
+    this.lastTroubleAt = now
+    if (this.autoLow) return
+    const r = recordTrouble(this.troubles, now)
+    this.troubles = r.history
+    if (!r.switchLow || !this.state.current?.srcLo) return
+    this.autoLow = true
+    this.troubles = []
+    this.onTrace?.('qualityLow')
+    this.syncActive()
+    this.armRecover()
+  }
+
+  // auto, on the light stream: after a quiet AUTO_RECOVER_MS the main stream is tried again with a normal re-open
+  private armRecover() {
+    if (this.recoverTimer) this.timers.clear(this.recoverTimer)
+    const wait = Math.max(1000, AUTO_RECOVER_MS - (this.timers.now() - this.lastTroubleAt))
+    this.recoverTimer = this.timers.set(() => {
+      this.recoverTimer = null
+      if (!this.autoLow || this.state.quality !== 'auto') return
+      if (!recoverDue(this.lastTroubleAt, this.timers.now())) return this.armRecover()
+      if (this.state.current?.kind === 'live' && this.state.playing && !this.state.reconnecting) this.reopen()
+      else this.settleAuto()
+    }, wait)
+  }
+
+  // before a (re)start: the light stream of auto is left when it was quiet long enough
+  private settleAuto() {
+    if (this.autoLow && (this.state.quality !== 'auto' || recoverDue(this.lastTroubleAt, this.timers.now()))) {
+      this.autoLow = false
+      this.troubles = []
+      if (this.recoverTimer) this.timers.clear(this.recoverTimer)
+      this.recoverTimer = null
+      this.onTrace?.('qualityHigh')
+    }
+    this.syncActive()
+  }
+
+  // the device's choice (auto / high / low); a playing live stream is re-opened on the stream it now needs
+  setQuality(quality: QualitySetting) {
+    if (quality === this.state.quality) return
+    const before = this.state.activeQuality
+    this.troubles = []
+    this.autoLow = false
+    if (this.recoverTimer) this.timers.clear(this.recoverTimer)
+    this.recoverTimer = null
+    this.set({ quality })
+    try {
+      this.storage?.setItem(QUALITY_KEY, quality)
+    } catch {
+      // storage blocked: the choice just is not remembered
+    }
+    this.syncActive()
+    const cur = this.state.current
+    if (cur?.kind === 'live' && cur.srcLo && this.state.activeQuality !== before && (this.state.playing || this.state.loading)) {
       this.clearRetry()
       this.reopen()
     }
@@ -522,10 +625,12 @@ export class PlayerController {
     const token = ++this.token
     this.clearRetry()
     this.audio.pause()
-    this.audio.src = source.kind === 'live' ? withPid(source.src, this.pid) : source.src
+    this.settleAuto()
+    this.audio.src = source.kind === 'live' ? withPid(this.pickSrc(source), this.pid) : source.src
     this.needFresh = false
     if (source.kind === 'live') this.openPlaybackSession()
     this.set({ current: source, playing: false, loading: true, position: 0, duration: 0, reconnecting: false, lag: 0 })
+    this.syncActive()
     this.audio.play().then(
       () => {
         if (token === this.token) this.set({ playing: true, loading: false })
@@ -588,7 +693,10 @@ export class PlayerController {
     this.audio.removeAttribute('src')
     this.audio.load()
     this.needFresh = false
+    if (this.recoverTimer) this.timers.clear(this.recoverTimer)
+    this.recoverTimer = null
     this.set({ current: null, playing: false, loading: false, position: 0, duration: 0, reconnecting: false, lag: 0 })
+    this.syncActive()
   }
 
   seek(seconds: number) {

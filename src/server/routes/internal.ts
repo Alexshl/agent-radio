@@ -7,7 +7,8 @@ import { safeEqual } from '../lib/api-keys'
 import { STATION_ID, stationById } from '../stations'
 import { stations } from '../db/schema'
 
-const STREAM_PATH = /^\/stream\/([a-z0-9]+)\.mp3$/
+// the main stream (/stream/<id>.mp3) and the light one (/stream/<id>-lo.aac), same token
+const STREAM_PATH = /^\/stream\/([a-z0-9]+)(?:-lo\.aac|\.mp3)$/
 
 export function internalRoutes(deps: FullDeps) {
   const { db, engine, tts } = deps

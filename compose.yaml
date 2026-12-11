@@ -45,6 +45,8 @@ services:
       ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:?set in .env}
       CONTROL_PORT: "8080"
       STREAM_BITRATE: ${STREAM_BITRATE:-192}
+      # the light AAC mount /<id>-lo
+      STREAM_LO_BITRATE: ${STREAM_LO_BITRATE:-64}
       # the time zone of the lag marker in the stream title ("<track> [14:32]")
       TZ: ${STREAM_TZ:-UTC}
     volumes:

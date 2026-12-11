@@ -8,6 +8,7 @@ import { S } from '../i18n'
 import { fmtDuration } from '../lib/format'
 import { LAG_SHOW_S, type SourceKind } from '../lib/player-controller'
 import { sourceInfo } from '../lib/source-info'
+import { parseQuality } from '../lib/stream-quality'
 import { usePlayer } from './Player'
 
 const ICON: Record<SourceKind, typeof Music> = { live: Radio, track: Music, voice: Mic }
@@ -83,6 +84,20 @@ export function PlayerBar() {
         <button type="button" className="btn icon ghost sm" aria-label={S.player.stop} title={S.player.stop} onClick={p.stop}>
           <Square size={14} aria-hidden="true" />
         </button>
+        {live && cur.srcLo && (
+          // per-device quality; in auto the option shows which stream is playing ("Auto · 64k")
+          <select
+            className="inp pb-q"
+            value={p.quality}
+            aria-label={S.player.quality}
+            title={S.player.qualityHint}
+            onChange={(e) => p.setQuality(parseQuality(e.target.value))}
+          >
+            <option value="auto">{p.activeQuality === 'low' ? S.player.qualityAutoLow : S.player.qualityAuto}</option>
+            <option value="high">{S.player.qualityHigh}</option>
+            <option value="low">{S.player.qualityLow}</option>
+          </select>
+        )}
         {live ? (
           p.lag > LAG_SHOW_S ? (
             <span className="bdg pb-live" title={S.player.behindHint}>

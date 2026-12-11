@@ -4,6 +4,7 @@ import { post } from '../api/client'
 import { S } from '../i18n'
 import { diagRecord, resumeOnActiveEnabled, startDiag } from '../lib/diag'
 import { getPlayerId, PlayerController, type PlayerSource, type PlayerState } from '../lib/player-controller'
+import type { QualitySetting } from '../lib/stream-quality'
 import { PlayerBar } from './PlayerBar'
 import { useToast } from './Toast'
 
@@ -19,6 +20,8 @@ export interface PlayerApi extends PlayerState {
   goLive: () => void
   setVolume: (v: number) => void
   setMuted: (m: boolean) => void
+  // per-device stream quality (auto / high / low)
+  setQuality: (q: QualitySetting) => void
   isPlaying: (key: string) => boolean
   // the live station stream of the user is playing
   playing: boolean
@@ -34,6 +37,8 @@ const EMPTY: PlayerState = {
   volume: 1,
   muted: false,
   reconnecting: false,
+  quality: 'auto',
+  activeQuality: 'high',
 }
 const noop = () => {}
 const Ctx = createContext<PlayerApi>({
@@ -47,6 +52,7 @@ const Ctx = createContext<PlayerApi>({
   goLive: noop,
   setVolume: noop,
   setMuted: noop,
+  setQuality: noop,
   isPlaying: () => false,
 })
 export const usePlayer = () => useContext(Ctx)
@@ -107,6 +113,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       goLive: () => c()?.goLive(),
       setVolume: (v) => c()?.setVolume(v),
       setMuted: (m) => c()?.setMuted(m),
+      setQuality: (q) => c()?.setQuality(q),
       isPlaying: (key) => state.current?.key === key && state.playing,
     }
   }, [state])
