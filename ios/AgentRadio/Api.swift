@@ -42,6 +42,8 @@ struct RadioInfo: Decodable {
         let musicGainDb: Double
         let voiceGainDb: Double
         let listenUrl: String
+        /// the light 64k AAC stream; nil on an older server
+        let listenLoUrl: String?
         /// nil until the server knows the music switch; the toggle stays hidden then
         let musicOn: Bool?
     }

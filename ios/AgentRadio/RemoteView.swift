@@ -210,6 +210,7 @@ private struct NowSection: View {
 // MARK: - Levels
 
 private struct LevelsSection: View {
+    @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
     @State private var music: Double = 0
     @State private var voice: Double = 0
@@ -224,6 +225,15 @@ private struct LevelsSection: View {
             if let on = store.radio?.station.musicOn, store.musicOn ?? on, store.radio?.station.source == .silence {
                 Text(verbatim: "Оберіть, що грати, у розділі «Під голосом»")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if store.radio?.station.listenLoUrl != nil {
+                Picker(selection: $radio.quality) {
+                    Text(verbatim: radio.quality == .auto ? (radio.playingLight ? "Авто · 64k" : "Авто · 192k") : "Авто").tag(RadioPlayer.Quality.auto)
+                    Text(verbatim: "192k").tag(RadioPlayer.Quality.high)
+                    Text(verbatim: "64k").tag(RadioPlayer.Quality.low)
+                } label: {
+                    Label { Text(verbatim: "Якість потоку") } icon: { Image(systemName: "antenna.radiowaves.left.and.right") }
+                }
             }
             if let on = store.radio?.settings?.waitVoiceReply {
                 VStack(alignment: .leading, spacing: 2) {
