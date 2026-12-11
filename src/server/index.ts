@@ -23,7 +23,7 @@ async function sync() {
   if (syncing) return
   syncing = true
   try {
-    const r = await syncEngine(deps.db, config, deps.engine)
+    const r = await syncEngine(deps.db, config, deps.engine, (id) => deps.listeners.resetHold(id))
     if (r.added || r.removed) console.log(`engine sync: ${r.added} station(s) pushed, ${r.removed} removed`)
     // learn mode: keep the next song queued (after the sync, so that a restarted engine has its stations back)
     await learn.tick()

@@ -3,6 +3,7 @@
 import { eq } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { stations } from './db/schema'
+import type { EngineApi } from './engine/client'
 import type { IcecastApi } from './icecast'
 import { emitLive } from './live'
 
@@ -22,6 +23,8 @@ export class ListenerTracker {
     private icecast: Pick<IcecastApi, 'listeners' | 'reapGhosts'>,
     private now: () => number = () => Date.now(),
     private graceMs = LISTENER_GRACE_MS,
+    // tells the engine when a station gets (or loses) its last listener: a relay bed is held while nobody listens
+    private engine?: Pick<EngineApi, 'setHold'>,
   ) {}
 
   lastSeenAt(stationId: string): number | null {
@@ -35,6 +38,26 @@ export class ListenerTracker {
   }
 
   private lastCount = new Map<string, number | null>()
+  // the hold state the engine has been told (a failed call is not recorded, so the next sample retries it)
+  private held = new Map<string, boolean>()
+
+  // the engine lost the station (restart) and knows no hold state: it is sent again at the next sample
+  resetHold(stationId: string) {
+    this.held.delete(stationId)
+  }
+
+  private async syncHold(stationId: string, listeners: number | null) {
+    // icecast unreachable: the state is unknown, the engine keeps what it has
+    if (!this.engine || listeners === null) return
+    const hold = listeners === 0
+    if (this.held.get(stationId) === hold) return
+    try {
+      await this.engine.setHold(stationId, hold)
+      this.held.set(stationId, hold)
+    } catch {
+      // the station is not in the engine yet (or it is down): retried at the next sample
+    }
+  }
 
   // asks icecast and records the sighting
   async observe(stationId: string): Promise<ListenerState> {
@@ -45,6 +68,7 @@ export class ListenerTracker {
       if (owner) emitLive(owner.userId, 'live')
     }
     this.lastCount.set(stationId, listeners)
+    await this.syncHold(stationId, listeners)
     if ((listeners ?? 0) > 0) this.db.update(stations).set({ lastListenerSeenAt: this.now() }).where(eq(stations.id, stationId)).run()
     return { listeners, recentlyListening: this.recentlyAt(stationId, listeners), lastSeenAt: this.lastSeenAt(stationId) }
   }

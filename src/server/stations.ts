@@ -190,7 +190,13 @@ export function setStationMusic(db: Db, config: Config, engine: EngineApi, st: S
 }
 
 // App is the source of truth: after a liquidsoap restart (empty list) every station is pushed again; unknown mounts are removed.
-export async function syncEngine(db: Db, config: Config, engine: EngineApi): Promise<{ added: number; removed: number }> {
+export async function syncEngine(
+  db: Db,
+  config: Config,
+  engine: EngineApi,
+  // called for every station that was pushed to the engine (it knows nothing about it yet, e.g. the hold state)
+  onPushed?: (stationId: string) => void,
+): Promise<{ added: number; removed: number }> {
   const live = new Set(await engine.list())
   const all = db.select().from(stations).all()
   let added = 0
@@ -210,7 +216,10 @@ export async function syncEngine(db: Db, config: Config, engine: EngineApi): Pro
       }
       return true
     })
-    if (pushed) added++
+    if (pushed) {
+      added++
+      onPushed?.(st.id)
+    }
   }
   const known = new Set(all.map((s) => s.id))
   let removed = 0

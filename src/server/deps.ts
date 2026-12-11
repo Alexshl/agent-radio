@@ -57,7 +57,7 @@ export type FullDeps = Required<Deps>
 
 export function withDefaults(d: Deps): FullDeps {
   const airing = d.airing ?? new Airing()
-  const listeners = d.listeners ?? new ListenerTracker(d.db, d.icecast)
+  const listeners = d.listeners ?? new ListenerTracker(d.db, d.icecast, undefined, undefined, d.engine)
   const secrets = new SecretStore(d.db, () => getAppSecret(d.config))
   const llm = d.llm ?? new LlmService(d.db, d.config, secrets, d.fetchImpl)
   return {

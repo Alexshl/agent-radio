@@ -36,6 +36,7 @@ function setup(opts: { listeners?: number | null; rate?: number; env?: Record<st
     musicHistory: vi.fn(async (): Promise<string[]> => []),
     setDuck: vi.fn(async () => {}),
     setLevels: vi.fn(async () => {}),
+    setHold: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
     msgStates: vi.fn(async (): Promise<EngineMsgState[]> => []),
   } satisfies EngineApi

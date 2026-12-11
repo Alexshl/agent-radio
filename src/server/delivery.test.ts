@@ -56,6 +56,40 @@ describe('ListenerTracker', () => {
     expect(await tracker.observe(station.id)).toMatchObject({ listeners: null, recentlyListening: true })
   })
 
+  it('tells the engine to hold the relay when the last listener leaves, and to release it when one comes', async () => {
+    const t = setup({ listeners: 0 })
+    const { station } = await userWithKey(t, 'a@x.io')
+    const tracker = new ListenerTracker(t.db, t.icecast, undefined, undefined, t.engine)
+    await tracker.observe(station.id)
+    await tracker.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenCalledTimes(1)
+    expect(t.engine.setHold).toHaveBeenLastCalledWith(station.id, true)
+    // icecast unreachable: nothing is sent
+    t.state.listeners = null
+    await tracker.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenCalledTimes(1)
+    t.state.listeners = 2
+    await tracker.observe(station.id)
+    await tracker.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenCalledTimes(2)
+    expect(t.engine.setHold).toHaveBeenLastCalledWith(station.id, false)
+  })
+
+  it('resends the hold state after an engine restart (resetHold) and retries a failed call', async () => {
+    const t = setup({ listeners: 0 })
+    const { station } = await userWithKey(t, 'a@x.io')
+    const tracker = new ListenerTracker(t.db, t.icecast, undefined, undefined, t.engine)
+    t.engine.setHold.mockRejectedValueOnce(new Error('unknown station'))
+    await tracker.observe(station.id)
+    await tracker.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenCalledTimes(2)
+    await tracker.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenCalledTimes(2)
+    tracker.resetHold(station.id)
+    await tracker.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenCalledTimes(3)
+  })
+
   it('the sighting survives a restart (it is in the db)', async () => {
     const t = setup({ listeners: 1 })
     const { station } = await userWithKey(t, 'a@x.io')

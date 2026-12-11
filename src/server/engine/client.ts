@@ -44,6 +44,8 @@ export interface EngineApi {
   setDuck(id: string, duckDb: number): Promise<void>
   // mix levels in dB (any subset), applied live
   setLevels(id: string, levels: Partial<EngineLevels>): Promise<void>
+  // nobody listens to the station: a relay bed stops being consumed and its buffer keeps filling (a lag cushion), see liquidsoap/radio.liq
+  setHold(id: string, hold: boolean): Promise<void>
   restart(): Promise<void>
   // delivery state of the clips pushed with a message id (kept by the engine in memory: an engine restart empties it)
   msgStates(): Promise<EngineMsgState[]>
@@ -127,6 +129,10 @@ export class EngineClient implements EngineApi {
 
   async setLevels(id: string, levels: Partial<EngineLevels>): Promise<void> {
     await this.call('POST', '/station/set_levels', { id, music_db: levels.musicDb, voice_db: levels.voiceDb, track_db: levels.trackDb })
+  }
+
+  async setHold(id: string, hold: boolean): Promise<void> {
+    await this.call('POST', '/station/set_hold', { id, hold })
   }
 
   async msgStates(): Promise<EngineMsgState[]> {

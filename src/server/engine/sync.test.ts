@@ -28,10 +28,13 @@ describe('syncEngine', () => {
       musicHistory: vi.fn(async (): Promise<string[]> => []),
       setDuck: vi.fn(async () => {}),
       setLevels: vi.fn(async () => {}),
+      setHold: vi.fn(async () => {}),
       restart: vi.fn(async () => {}),
       msgStates: vi.fn(async (): Promise<EngineMsgState[]> => []),
     }
-    expect(await syncEngine(db, config, engine)).toEqual({ added: 2, removed: 1 })
+    const pushed: string[] = []
+    expect(await syncEngine(db, config, engine, (id) => pushed.push(id))).toEqual({ added: 2, removed: 1 })
+    expect(pushed.sort()).toEqual([a.id, b.id].sort())
     expect(engine.add).toHaveBeenCalledWith(a.id, 14, { musicDb: 0, voiceDb: 0, trackDb: 0 })
     // the saved levels are restored together with the station
     expect(engine.add).toHaveBeenCalledWith(b.id, 14, { musicDb: -8, voiceDb: 4, trackDb: -2 })
@@ -49,8 +52,10 @@ describe('EngineClient levels', () => {
     }) as unknown as typeof fetch
     const c = new EngineClient('http://engine', f)
     await c.setLevels('s1', { musicDb: -10 })
+    await c.setHold('s1', true)
     await c.add('s1', 14, { musicDb: -8, voiceDb: 4, trackDb: 0 })
     expect(calls[0]).toEqual({ url: 'http://engine/station/set_levels', body: { id: 's1', music_db: -10 } })
-    expect(calls[1]).toEqual({ url: 'http://engine/station/add', body: { id: 's1', duck_db: 14, music_db: -8, voice_db: 4, track_db: 0 } })
+    expect(calls[1]).toEqual({ url: 'http://engine/station/set_hold', body: { id: 's1', hold: true } })
+    expect(calls[2]).toEqual({ url: 'http://engine/station/add', body: { id: 's1', duck_db: 14, music_db: -8, voice_db: 4, track_db: 0 } })
   })
 })

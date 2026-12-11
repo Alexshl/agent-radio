@@ -81,6 +81,7 @@ export function setup(
     musicHistory: vi.fn(async (): Promise<string[]> => []),
     setDuck: vi.fn(async () => {}),
     setLevels: vi.fn(async () => {}),
+    setHold: vi.fn(async (_id: string, _hold: boolean) => {}),
     restart: vi.fn(async () => {}),
     msgStates: vi.fn(async (): Promise<EngineMsgState[]> => []),
   } satisfies EngineApi

@@ -5,6 +5,7 @@
 #   POST /station/set_source   {"id": "...", "spec": {"type": "relay", "url": "..."} | {"type": "playlist", "path": "/x.m3u"} | {"type": "silence"}}
 #   POST /station/remove       {"id": "..."}
 #   POST /station/set_duck     {"id": "...", "duck_db": 14}
+#   POST /station/set_hold     {"id": "...", "hold": true}   (nobody listens: a relay bed stops being consumed and its buffer keeps filling, see music_source)
 #   POST /station/set_levels   {"id": "...", "music_db": -8, "voice_db": 4, "track_db": 0}   (any subset; applied live)
 #   POST /station/set_source   ... {"type": "queue", "path": "/x.m3u", "mode": "randomize"|"normal"}   ("learn" mode: songs the app queues first, the playlist
 #                              plays only when the queue is empty; the switch happens on track boundaries)
@@ -99,17 +100,28 @@ end
 
 # skip_reg receives the function that ends the current music track (the fallback of the "queue" / the playlist)
 # relay_reg receives the function that stops the relay input (so a replaced relay does not keep reconnecting)
-def music_source(spec, music_q, skip_reg, relay_reg) =
+def music_source(spec, music_q, skip_reg, relay_reg, hold) =
   t = spec.type
   if t == "relay" then
     # input.http runs on its own (network) clock: buffer() decouples it from the station clock;
     # mksafe falls back to silence whenever the relay is down, input.http reconnects by itself (poll_delay)
     # after an error the url is reset to the original one, so the reconnect re-resolves the redirect instead of reusing an expired token
+    #
+    # Lazy lag cushion: the relay starts after a short prebuffer (buffer=2.5 s) but the buffer may grow up to max=300 s.
+    # It grows whenever the station does not pull it, because the network side keeps filling it at real time:
+    #  - hold() is true (nobody listens to the mount: player paused, phone call, voice reply recording; set by the app, /station/set_hold);
+    #  - an agent file plays: track_out of the final fallback is selected, `mixed` (and so this source) is not pulled (checked on 2.4.6).
+    # While the music is pulled again it plays from where it stopped (no skip, no resampling), so it runs behind live by what was held.
+    # During a network outage the cushion plays out, the dropout is not heard; when it is empty mksafe gives silence, as before.
+    # Voice messages do not hold the relay: the music keeps playing (ducked) under them.
+    # At max the buffer drops the oldest audio (the newest 300 s are kept), no glitch (checked on 2.4.6).
+    # Memory: the buffer is decoded PCM (float, stereo); measured on 2.4.6 about 1 MiB of RSS per second held, so a full 300 s is ~300 MB per relay station.
     original = spec.url ?? ""
     inp = input.http(poll_delay=5.0, user_agent=relay_user_agent, original)
     inp.on_error(synchronous=false, fun (_) -> inp.set_url(original))
     relay_reg(fun () -> inp.stop())
-    mksafe(buffer(buffer=3.0, max=12.0, inp))
+    buf = buffer(buffer=2.5, max=300.0, fallible=true, inp)
+    mksafe(switch(track_sensitive=false, [(hold, (blank() : source)), ({true}, (buf : source))]))
   elsif t == "playlist" then
     pl = playlist_source(spec)
     skip_reg(fun () -> pl.skip())
@@ -129,6 +141,8 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
   pending = ref(null)
   stop_relay = ref(fun () -> ())
   duck = ref(duck_db)
+  # nobody listens to the mount (set by the app): a relay bed is not consumed, its buffer fills (see music_source)
+  hold = ref(false)
   # mix levels in dB, changed live through /station/set_levels (the amplify getters below are read on every frame)
   music_gain = ref(music_db)
   voice_gain = ref(voice_db)
@@ -229,7 +243,7 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
   def set_source(spec) =
     stop_relay()()
     stop_relay := fun () -> ()
-    pending := music.prepare(music_source(spec, music_qa, skip_reg, fun (f) -> stop_relay := f))
+    pending := music.prepare(music_source(spec, music_qa, skip_reg, fun (f) -> stop_relay := f, fun () -> hold()))
   end
   def set_levels(m, v, t) =
     music_gain := m ?? music_gain()
@@ -243,7 +257,7 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     stop_relay()()
     stop_relay := fun () -> ()
   end
-  {set_source=set_source, stop=stop, voice=voice_q, music_push=music_push, music_flush=music_flush, music_length=music_length, music_skip=music_skip, music_previous=music_previous, history=history, track=track_q, duck=duck, set_levels=set_levels, levels=levels, out=out}
+  {set_source=set_source, stop=stop, voice=voice_q, music_push=music_push, music_flush=music_flush, music_length=music_length, music_skip=music_skip, music_previous=music_previous, history=history, track=track_q, duck=duck, hold=hold, set_levels=set_levels, levels=levels, out=out}
 end
 
 def reply(resp, status, data) =
@@ -252,7 +266,7 @@ def reply(resp, status, data) =
 end
 
 def parse_body(req) =
-  let json.parse (x : {id : string, spec : {type : string, url : string?, path : string?, mode : string?}?, path : string?, duck_db : float?, music_db : float?, voice_db : float?, track_db : float?, msg : string?, title : string?, amplify_db : float?}) = req.body()
+  let json.parse (x : {id : string, spec : {type : string, url : string?, path : string?, mode : string?}?, path : string?, duck_db : float?, music_db : float?, voice_db : float?, track_db : float?, hold : bool?, msg : string?, title : string?, amplify_db : float?}) = req.body()
   x
 end
 
@@ -374,6 +388,16 @@ harbor.http.register(port=control_port, method="POST", "/station/set_duck", hand
   if list.assoc.mem(x.id, stations()) then
     s = list.assoc(x.id, stations())
     s.duck.set(x.duck_db ?? 14.0)
+    reply(resp, 200, {ok=true})
+  else
+    reply(resp, 404, {ok=false, error="unknown station"})
+  end
+end))
+
+harbor.http.register(port=control_port, method="POST", "/station/set_hold", handler(fun (x, resp) -> begin
+  if list.assoc.mem(x.id, stations()) then
+    s = list.assoc(x.id, stations())
+    s.hold.set(x.hold ?? false)
     reply(resp, 200, {ok=true})
   else
     reply(resp, 404, {ok=false, error="unknown station"})
