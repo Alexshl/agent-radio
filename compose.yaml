@@ -19,10 +19,11 @@ services:
     # Lag guard: a client that cannot keep up is DROPPED (its player reconnects at the live edge) instead of drifting minutes behind:
     # per-client queue = 10 s of audio at the stream bitrate, burst on connect = 2 s (bytes = kbps * 125 * seconds).
     # icecast's own defaults are 512 KB (about 22 s at 192 kbps) and 64 KB.
+    # Source limit: every station has two mounts (main + light -lo); the image default of 2 sources refused every mount past the second.
     entrypoint:
       - sh
       - -c
-      - 'B=$$(( ${STREAM_BITRATE:-192} * 125 )); xml-edit queue-size $$(( B * 10 )) /etc/icecast.xml; xml-edit burst-size $$(( B * 2 )) /etc/icecast.xml; exec docker-entrypoint "$$@"'
+      - 'B=$$(( ${STREAM_BITRATE:-192} * 125 )); xml-edit queue-size $$(( B * 10 )) /etc/icecast.xml; xml-edit burst-size $$(( B * 2 )) /etc/icecast.xml; xml-edit sources ${ICECAST_MAX_SOURCES:-200} /etc/icecast.xml; exec docker-entrypoint "$$@"'
       - sh
     command: ["icecast", "-c", "/etc/icecast.xml"]
     sysctls:
