@@ -126,10 +126,15 @@ def music_source(spec, music_q, skip_reg, relay_reg, hold) =
     # when a listener is back (the music goes on from where it stopped), then the input reconnects at live.
     replaced = ref(false)
     relay_reg(fun () -> begin replaced := true; inp.stop() end)
-    thread.run(every=1.0, fun () -> begin
-      if not replaced() then
+    # the watcher ends with the relay (a negative delay stops a recurrent thread): a thread that ran forever kept every replaced relay,
+    # its input and its buffer alive (memory and CPU grew with every source change)
+    thread.run.recurrent(delay=1.0, fun () -> begin
+      if replaced() then
+        -1.0
+      else
         if hold() and inp.is_started() then inp.stop()
         elsif not hold() and not inp.is_started() then inp.start() end
+        1.0
       end
     end)
     buf = buffer(buffer=2.5, max=300.0, fallible=true, inp)
@@ -152,6 +157,13 @@ end
 def add_station(id, duck_db, music_db, voice_db, track_db) =
   pending = ref(null)
   stop_relay = ref(fun () -> ())
+  # NB: `stop_relay()()` does NOT call the stored function (the call is silently a no-op in 2.4.6: every replaced relay then kept running
+  # and downloading, buffers filled forever); take the function out first, then call it
+  def stop_current_relay() =
+    f = stop_relay()
+    stop_relay := fun () -> ()
+    f()
+  end
   duck = ref(duck_db)
   # nobody listens to the mount (set by the app): a relay bed is not consumed, its buffer fills (see music_source)
   hold = ref(false)
@@ -258,8 +270,7 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     host=icecast_host, port=icecast_port, password=icecast_password, format="audio/aac", send_icy_metadata=true,
     mount="/#{id}-lo", name="agent-radio #{id} (light)", mksafe(limited))
   def set_source(spec) =
-    stop_relay()()
-    stop_relay := fun () -> ()
+    stop_current_relay()
     pending := music.prepare(music_source(spec, music_qa, skip_reg, fun (f) -> stop_relay := f, fun () -> hold()))
   end
   def set_levels(m, v, t) =
@@ -271,8 +282,7 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     {music_db=music_gain(), voice_db=voice_gain(), track_db=track_gain()}
   end
   def stop() =
-    stop_relay()()
-    stop_relay := fun () -> ()
+    stop_current_relay()
   end
   {set_source=set_source, stop=stop, voice=voice_q, music_push=music_push, music_flush=music_flush, music_length=music_length, music_skip=music_skip, music_previous=music_previous, history=history, track=track_q, duck=duck, hold=hold, set_levels=set_levels, levels=levels, out=out, out_lo=out_lo}
 end
