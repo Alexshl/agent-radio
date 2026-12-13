@@ -283,7 +283,7 @@ LEARN_JS=$(cat <<'JS'
 import Database from 'better-sqlite3'
 import { mkdirSync, writeFileSync } from 'node:fs'
 const db = new Database('/data/radio.db')
-const st = db.prepare('select s.id, s.user_id, s.source, u.learn_mode, u.learn_every from stations s join users u on u.id = s.user_id where s.id = ?').get('$STATION_ID')
+const st = db.prepare('select s.id, s.user_id, s.source, u.learn_mode, u.learn_every from stations s join users u on u.id = s.user_id where s.id = ?').get(STATION)
 const engine = async (path, body) => (await fetch('http://liquidsoap:8080' + path, { method: 'POST', body: JSON.stringify(body) })).ok
 const m3u = '/shared/playlists/' + st.id + '.m3u'
 if (ACTION === 'on') {
@@ -335,7 +335,7 @@ if (ACTION === 'on') {
 }
 JS
 )
-learn_ctl() { appjs "const ACTION='$1'; const ORIG='${2:-}'; $LEARN_JS" 2>&1 | tail -n 1; }
+learn_ctl() { appjs "const ACTION='$1'; const STATION='$STATION_ID'; const ORIG='${2:-}'; $LEARN_JS" 2>&1 | tail -n 1; }
 if [ -z "$COMPOSE" ]; then
   skip 'learn mode (ACCEPT_COMPOSE not set)'
 else
