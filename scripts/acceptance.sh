@@ -76,7 +76,7 @@ cleanup() {
 import Database from 'better-sqlite3'
 const [m, v, t] = '$ORIG_LEVELS'.split(',').map(Number)
 const db = new Database('/data/radio.db')
-const s = db.prepare('select id from stations limit 1').get()
+const s = db.prepare('select id from stations where id = ?').get('$STATION_ID')
 db.prepare('update stations set music_gain_db = ?, voice_gain_db = ?, track_gain_db = ? where id = ?').run(m, v, t, s.id)
 await fetch('http://liquidsoap:8080/station/set_levels', { method: 'POST', body: JSON.stringify({ id: s.id, music_db: m, voice_db: v, track_db: t }) })
 " >/dev/null 2>&1
@@ -219,14 +219,14 @@ else
   ORIG_LEVELS=$(appjs "
 import Database from 'better-sqlite3'
 const db = new Database('/data/radio.db', { readonly: true })
-const s = db.prepare('select music_gain_db m, voice_gain_db v, track_gain_db t from stations limit 1').get()
+const s = db.prepare('select music_gain_db m, voice_gain_db v, track_gain_db t from stations where id = ?').get('$STATION_ID')
 console.log([s.m, s.v, s.t].join(','))
 ")
   log "levels before: $ORIG_LEVELS; setting -7 / +3 / -2"
   appjs "
 import Database from 'better-sqlite3'
 const db = new Database('/data/radio.db')
-const s = db.prepare('select id from stations limit 1').get()
+const s = db.prepare('select id from stations where id = ?').get('$STATION_ID')
 db.prepare('update stations set music_gain_db = -7, voice_gain_db = 3, track_gain_db = -2 where id = ?').run(s.id)
 await fetch('http://liquidsoap:8080/station/set_levels', { method: 'POST', body: JSON.stringify({ id: s.id, music_db: -7, voice_db: 3, track_db: -2 }) })
 " >/dev/null
@@ -283,7 +283,7 @@ LEARN_JS=$(cat <<'JS'
 import Database from 'better-sqlite3'
 import { mkdirSync, writeFileSync } from 'node:fs'
 const db = new Database('/data/radio.db')
-const st = db.prepare('select s.id, s.user_id, s.source, u.learn_mode, u.learn_every from stations s join users u on u.id = s.user_id limit 1').get()
+const st = db.prepare('select s.id, s.user_id, s.source, u.learn_mode, u.learn_every from stations s join users u on u.id = s.user_id where s.id = ?').get('$STATION_ID')
 const engine = async (path, body) => (await fetch('http://liquidsoap:8080' + path, { method: 'POST', body: JSON.stringify(body) })).ok
 const m3u = '/shared/playlists/' + st.id + '.m3u'
 if (ACTION === 'on') {
