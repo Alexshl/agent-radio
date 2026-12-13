@@ -6,8 +6,12 @@
 #   front    GET <base>/__front/healthz        the Caddy front is answering
 #   app      GET <base>/healthz                the app is answering (through the front)
 #   engine   app's /internal/health            the engine runs every station of the database (liquidsoap reachable)
-#   stream   5 s read of the public stream     >= 20 KB of valid MP3, no stalls. It uses the monitor User-Agent: icecast's listener count
-#            (and so "listening: yes" and the grace window) does not see this connection
+#   lag      liquidsoap's log, last 2 min      more than WATCHDOG_LAG_MAX (20) "Latency is too high" lines: the engine cannot keep real time
+#            (a leak of old relays did this: 113 % CPU, streams slower than live) -> restart liquidsoap
+#   stream   10 s read of the public stream    valid MP3, no stalls, and after the first 3 s (icecast's start burst) a rate of at least
+#            WATCHDOG_RATE_PCT (85) % of real time (STREAM_BITRATE from the env file, default 192 kbps); plus a 3 s read of the light mount
+#            /stream/<id>-lo.aac (HTTP 200 and bytes). They use the monitor User-Agent: icecast's listener count (and so "listening: yes"
+#            and the grace window) does not see these connections
 #   tts      app's /internal/tts-test          a real synthesis (at most once per WATCHDOG_TTS_EVERY seconds, default 3600)
 # Healing: `docker compose -p <project> restart <service>` (front -> front, app -> app, engine -> liquidsoap or app, stream -> liquidsoap, then
 # icecast, then front on repeated failure, tts -> app), at most once per 5 minutes per problem.
@@ -22,6 +26,8 @@
 #   WATCHDOG_STREAM_URL   a full listen URL (with token) to probe                       (default: read from the stack's database)
 #   WATCHDOG_ALERT_CMD    e.g. 'curl -s -d "$WATCHDOG_MESSAGE" https://ntfy.sh/my-topic'
 #   WATCHDOG_STATE_DIR    counters                                                      (default: ~/.local/state/agent-radio-watchdog/<project>)
+#   WATCHDOG_LAG_MAX      "Latency is too high" lines per 2 minutes that count as a failure (default 20)
+#   WATCHDOG_RATE_PCT     minimum stream rate, % of the real-time byte rate (default 85)
 #   WATCHDOG_FAILS, WATCHDOG_TTS_EVERY, WATCHDOG_ALERT_EVERY (1800), WATCHDOG_HEAL_EVERY (300)
 # Flags:
 #   --dry-run              run the real checks, but restart nothing and run no alert command (it prints what it would do)
@@ -39,6 +45,8 @@ ALERT_EVERY=${WATCHDOG_ALERT_EVERY:-1800}
 HEAL_EVERY=${WATCHDOG_HEAL_EVERY:-300}
 STATE=${WATCHDOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-radio-watchdog/$PROJECT}
 ALERT_CMD=${WATCHDOG_ALERT_CMD:-}
+LAG_MAX=${WATCHDOG_LAG_MAX:-20}
+RATE_PCT=${WATCHDOG_RATE_PCT:-85}
 NOW=${WATCHDOG_NOW:-$(date +%s)}
 
 DRY=0
@@ -92,6 +100,9 @@ dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$REPO/compose.yam
 app_node() { timeout 40 docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$REPO/compose.yaml" exec -T app node --input-type=module -e "$1"; }
 
 PORT=$(sed -n 's/^PORT=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+BITRATE=$(sed -n 's/^STREAM_BITRATE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | tr -dc '0-9')
+BITRATE=${BITRATE:-192}
+MIN_RATE=$((BITRATE * 125 * RATE_PCT / 100)) # bytes per second
 BASE=${WATCHDOG_BASE_URL:-http://127.0.0.1:${PORT:-8790}}
 
 # ---- the checks: each prints a reason on failure and returns non-zero
@@ -100,8 +111,16 @@ check_app() { curl -fsS -m 5 -o /dev/null "$BASE/healthz" 2>&1; }
 check_engine() {
   app_node "const r = await fetch('http://127.0.0.1:' + (process.env.PORT ?? 8790) + '/internal/health'); const j = await r.json(); console.log(JSON.stringify(j)); process.exit(r.ok ? 0 : 1)" 2>&1
 }
+check_lag() {
+  local n
+  n=$(timeout 15 docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$REPO/compose.yaml" logs --no-log-prefix --since 2m liquidsoap 2>&1 | grep -c 'Latency is too high') || true
+  [ "${n:-0}" -le "$LAG_MAX" ] || {
+    echo "liquidsoap logged 'Latency is too high' $n times in 2 min (limit $LAG_MAX): the engine does not keep real time"
+    return 1
+  }
+}
 check_stream() {
-  local url=${WATCHDOG_STREAM_URL:-}
+  local url=${WATCHDOG_STREAM_URL:-} lo
   if [ -z "$url" ]; then
     url=$(app_node "
 import Database from 'better-sqlite3'
@@ -111,7 +130,20 @@ if (s) console.log('$BASE/stream/' + s.id + '.mp3?k=' + s.t)
 " 2>/dev/null)
   fi
   [ -n "$url" ] || return 0 # no station yet: nothing to probe
-  python3 "$HERE/scripts/stream-probe.py" "$url" --secs 5 --min-bytes 20000 --max-gap 3 2>&1
+  # the light mount: /stream/<id>.mp3?k=T -> /stream/<id>-lo.aac?k=T (any bytes will do, it is not MP3)
+  lo=$(printf '%s' "$url" | sed 's#\.mp3\(?\|$\)#-lo.aac\1#')
+  local lo_out rc_lo=0 rc=0 out
+  lo_out=$(mktemp "$STATE/lo.XXXXXX")
+  python3 "$HERE/scripts/stream-probe.py" "$lo" --secs 3 --min-bytes 2000 --max-gap 3 --format any >"$lo_out" 2>&1 &
+  local lo_pid=$!
+  out=$(python3 "$HERE/scripts/stream-probe.py" "$url" --secs 10 --min-bytes 100000 --max-gap 3 --rate-skip 3 --min-rate "$MIN_RATE" 2>&1) || rc=$?
+  wait "$lo_pid" || rc_lo=$?
+  [ $rc_lo -eq 0 ] || out="$out light mount: $(cat "$lo_out")"
+  rm -f "$lo_out"
+  [ $rc -eq 0 ] && [ $rc_lo -eq 0 ]
+  local r=$?
+  [ $r -eq 0 ] || printf '%s\n' "$out"
+  return $r
 }
 check_tts() {
   app_node "const r = await fetch('http://127.0.0.1:' + (process.env.PORT ?? 8790) + '/internal/tts-test', { method: 'POST' }); console.log(await r.text()); process.exit(r.ok ? 0 : 1)" 2>&1
@@ -207,6 +239,7 @@ run_check app check_app app || status=1
 if [ $status -eq 0 ]; then
   # the engine problem is liquidsoap when it cannot be reached, the app (re-sync) when stations are missing
   run_check engine check_engine liquidsoap app || status=1
+  run_check lag check_lag liquidsoap || status=1
   run_check stream check_stream liquidsoap icecast front || status=1
 fi
 # the voice test is expensive: once an hour (or when forced by a simulation)

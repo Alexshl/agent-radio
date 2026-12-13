@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Acceptance test of a running agent-radio stack. Usage:  scripts/acceptance.sh <base_url> <api_key>
 #
+#   0. all mounts                  a second station (user acceptance-second@example.invalid, created once and kept) exists too, and all four
+#                                  mounts (two stations x main MP3 + light /<id>-lo.aac) deliver bytes through the front
 #   1. listener capture            a listener is connected, `agent-radio say --wait` -> played
 #   2. app redeploy               the app container is recreated while a listener captures: the stream has no gap (byte rate + chunk timestamps)
 #   3. disconnect / reconnect      nobody listens, say within the 180 s grace -> 202 waiting, the listener returns -> played
@@ -98,6 +100,44 @@ if [ -n "$COMPOSE" ]; then
     [ $SECONDS -ge $end ] && { echo 'the voice does not work (tts-test failed for 300 s)' >&2; exit 2; }
     sleep 5
   done
+fi
+
+# ---- 0. every mount of two stations (the engine and icecast must carry more than one station: the icecast source limit once refused the third mount)
+log '--- 0. two stations, four mounts'
+if [ -z "$COMPOSE" ]; then
+  skip 'second station / four mounts (ACCEPT_COMPOSE not set)'
+else
+  SECOND_EMAIL=acceptance-second@example.invalid
+  appcli() { $COMPOSE exec -T app node --import tsx src/server/cli.ts "$@" 2>&1; }
+  SECOND=$(appcli show "$SECOND_EMAIL") || SECOND=$(appcli create-user "$SECOND_EMAIL" 'acceptance second')
+  SECOND_URL="$BASE/$(printf '%s' "$SECOND" | grep -o 'stream/[a-z0-9]*\.mp3?k=[^[:space:]]*' | head -n 1)"
+  if [ "$SECOND_URL" = "$BASE/" ]; then
+    fail "could not create or find the second station: $SECOND"
+  else
+    log "second station: $(printf '%s' "$SECOND_URL" | sed 's/?k=.*//')"
+    lo_of() { printf '%s' "$1" | sed 's#\.mp3?#-lo.aac?#'; }
+    mount_probe() { # <name> <url> [--format any]: one short read, result in $WORK/<name>.json
+      local name=$1 url=$2
+      shift 2
+      python3 "$PROBE" "$url" --secs 3 --min-bytes 2000 --max-gap 3 --ua agent-radio-acceptance "$@" >"$WORK/$name.json" 2>&1
+    }
+    end=$((SECONDS + 45))
+    while :; do
+      mount_probe m1 "$LISTEN_URL" & mount_probe m2 "$(lo_of "$LISTEN_URL")" --format any &
+      mount_probe m3 "$SECOND_URL" & mount_probe m4 "$(lo_of "$SECOND_URL")" --format any &
+      wait
+      bad=""
+      for m in m1 m2 m3 m4; do probe_ok $m || bad="$bad $m"; done
+      [ -z "$bad" ] && break
+      [ $SECONDS -ge $end ] && break
+      sleep 3
+    done
+    if [ -z "$bad" ]; then
+      pass 'all four mounts deliver bytes (2 stations x main + light)'
+    else
+      fail "mounts not delivering:$bad ($(for m in $bad; do cat "$WORK/$m.json"; done | tr '\n' ' ')) [m1 main, m2 light, m3 second main, m4 second light]"
+    fi
+  fi
 fi
 
 # ---- 1. listener capture + say --wait

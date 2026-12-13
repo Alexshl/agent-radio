@@ -203,7 +203,7 @@ Work happens in a git worktree/branch, never straight on the production checkout
    `http://127.0.0.1:8796` (admin: `staging-admin@example.test`, password in `.env.staging`) or use the staging API key in `.deploy/staging-api-key`.
 3. Merge to `main`, `git pull` in the main checkout. `scripts/deploy.sh prod` refuses unless the working tree is clean, `HEAD == origin/main` and the stamp for `HEAD` exists. It backs up the database
    (`scripts/backup.sh`), rebuilds only the services whose inputs changed (the app by default; `front`, `icecast`, `liquidsoap` only with `--allow-listener-drop`), waits until healthy, smoke-tests (`/healthz`,
-   a 5 s stream read, with `--smoke-say` a `say --wait`) and prints how to roll back (`scripts/deploy.sh rollback`).
+   a 5 s stream read (retried for up to 20 s while liquidsoap reconnects), with `--smoke-say` a `say --wait`) and prints how to roll back (`scripts/deploy.sh rollback`).
 4. Production (project `agent-radio`, port 8790) and staging never touch each other's volumes: every command of the script goes through its own compose project and env file.
 
 `scripts/acceptance.sh <base_url> <api_key>` (needs `ACCEPT_COMPOSE`, set by deploy.sh) checks: a listener capture and `say --wait` -> played; an app redeploy during a capture -> no gap in the stream;
@@ -212,7 +212,7 @@ disconnect -> say within the grace -> `waiting` -> played after the reconnect; l
 ## Watchdog
 
 `scripts/watchdog.sh` is one health pass; a systemd `--user` timer runs it every 60 s (`deploy/systemd/agent-radio-watchdog.{service,timer}`). It checks the front (`/__front/healthz`), the app (`/healthz`),
-that the engine runs every station of the database, that the public stream delivers at least 20 KB of valid MP3 in 5 s, and once an hour a real TTS synthesis. The stream probe sends the User-Agent
+that the engine runs every station of the database, that liquidsoap does not log "Latency is too high" (more than `WATCHDOG_LAG_MAX`, 20, per 2 minutes: restarts the engine), that the public stream is valid MP3 and runs at least 85 % of real time over 10 s (`WATCHDOG_RATE_PCT`), that the light `-lo.aac` mount delivers bytes, and once an hour a real TTS synthesis. The stream probe sends the User-Agent
 `agent-radio-monitor`, which the app subtracts from icecast's listener count (it needs `ICECAST_ADMIN_PASSWORD`, already passed to the app by compose), so the watchdog is never counted as a listener
 and never refreshes the "recently listening" grace. A problem is "down" after 2 consecutive failed passes; it is healed with `docker compose -p <project> restart <service>` (at most once per 5 min) and
 reported through `WATCHDOG_ALERT_CMD` (the text is in `$WATCHDOG_MESSAGE`), with a "recovered" message later and at most one alert per problem per 30 min.

@@ -298,7 +298,15 @@ deploy_prod() {
   local url
   url=$(stream_url)
   if [ -n "$url" ]; then
-    python3 "$HERE/scripts/stream-probe.py" "$url" --secs 5 --min-bytes 20000 || die 'smoke: the stream is not healthy: roll back with scripts/deploy.sh rollback'
+    # liquidsoap reconnects its sources ~3 s after icecast was recreated (the mount answers 404 until then): poll up to 20 s
+    local smoke_end=$((SECONDS + 20)) smoke_ok=0
+    while :; do
+      python3 "$HERE/scripts/stream-probe.py" "$url" --secs 5 --min-bytes 20000 && { smoke_ok=1; break; }
+      [ $SECONDS -ge $smoke_end ] && break
+      say 'smoke: the stream is not ready yet, retrying ...'
+      sleep 2
+    done
+    [ $smoke_ok = 1 ] || die 'smoke: the stream is not healthy: roll back with scripts/deploy.sh rollback'
   else
     say 'smoke: no station yet, the stream read is skipped'
   fi

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Reads an MP3 stream for N seconds and checks it: enough bytes, valid MP3 frames, no gaps in the arrival of the data.
 
-  stream-probe.py <url> [--secs 5] [--min-bytes 20000] [--max-gap 3] [--ua agent-radio-monitor] [--out file.mp3] [--min-rate 0]
+  stream-probe.py <url> [--secs 5] [--min-bytes 20000] [--max-gap 3] [--ua agent-radio-monitor] [--out file.mp3] [--min-rate 0] [--rate-skip 0] [--format mp3]
 
 --min-rate: minimum average bytes per second over the whole read (0 = not checked).
+--rate-skip: when > 0, --min-rate is judged on the data that arrives after this many seconds only: icecast hands a new listener a burst
+             (a few seconds of audio at once) that would hide a stream running slower than real time.
+--format  : "mp3" (default) validates the MP3 frames; "any" only counts bytes (for the AAC light mount).
 --max-gap : the longest pause between two chunks, in seconds.
 Prints one JSON line; exit 0 when everything holds, 1 otherwise, 2 when the stream cannot be opened.
 The default User-Agent is the watchdog's monitor one: icecast connections with it are not counted as listeners (see src/server/icecast.ts).
@@ -66,6 +69,8 @@ def main():
     ap.add_argument("--min-bytes", type=int, default=20000)
     ap.add_argument("--max-gap", type=float, default=3)
     ap.add_argument("--min-rate", type=float, default=0)
+    ap.add_argument("--rate-skip", type=float, default=0)
+    ap.add_argument("--format", choices=["mp3", "any"], default="mp3")
     ap.add_argument("--ua", default="agent-radio-monitor")
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -88,6 +93,7 @@ def main():
     last = time.monotonic()
     first = None
     max_gap = 0.0
+    skip_mark = None  # (seconds since start, bytes so far) at the first chunk after --rate-skip
     ended_early = False
     deadline = started + a.secs
     out = open(a.out, "wb") if a.out else None
@@ -108,6 +114,8 @@ def main():
                 max_gap = max(max_gap, now - last)
             last = now
             data += chunk
+            if skip_mark is None and a.rate_skip and now - started >= a.rate_skip:
+                skip_mark = (now - started, len(data))
             if out:
                 out.write(chunk)
         # a stall that lasts to the end of the read is a gap too
@@ -119,11 +127,15 @@ def main():
 
     secs = time.monotonic() - started
     rate = len(data) / secs if secs else 0
-    mp3 = valid_mp3(bytes(data))
+    if a.rate_skip and skip_mark and secs > skip_mark[0] + 1:
+        rate = (len(data) - skip_mark[1]) / (secs - skip_mark[0])
+    elif a.rate_skip:
+        rate = 0  # nothing arrived after the skipped part: too slow to measure, so it fails --min-rate
+    mp3 = valid_mp3(bytes(data)) if a.format == "mp3" else None
     problems = []
     if len(data) < a.min_bytes:
         problems.append(f"only {len(data)} bytes (need {a.min_bytes})")
-    if not mp3:
+    if a.format == "mp3" and not mp3:
         problems.append("not valid MP3")
     if max_gap > a.max_gap:
         problems.append(f"gap of {max_gap:.1f}s (limit {a.max_gap}s)")
