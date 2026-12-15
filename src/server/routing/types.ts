@@ -13,6 +13,13 @@ export interface Source {
   via: 'voice' | 'button'
 }
 
+// One line of the dialog with a session: what it said on air, or what the user answered to it.
+export interface HistoryItem {
+  from: 'session' | 'user'
+  at: string
+  text: string
+}
+
 export interface Candidate {
   // the addressee id (a Claude Code session id; never shown to the browser)
   id: string
@@ -20,9 +27,9 @@ export interface Candidate {
   host: string | null
   // ISO time of its last message
   lastAt: string
-  // the last ~3 messages, newest first
-  excerpts: string[]
-  // the last message looks like a question that waits for an answer
+  // the recent dialog (its messages and the user's replies), newest first
+  history: HistoryItem[]
+  // its last message looks like a question and the user has not answered it
   lastIsQuestion: boolean
 }
 

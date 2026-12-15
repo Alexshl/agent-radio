@@ -2,9 +2,10 @@ import { existsSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { LlmService } from '../learn/llm'
 import { addUser, login, setup, userWithKey } from '../test-utils'
-import { llmClassifier, safeText } from './classifier'
+import { classifierPrompt, llmClassifier, safeText } from './classifier'
 import { parseExplicit } from './explicit'
 import { route } from './router'
+import { candidates, looksLikeQuestion } from './service'
 import type { Candidate } from './types'
 
 const cand = (id: string, label: string, host: string | null = null, extra: Partial<Candidate> = {}): Candidate => ({
@@ -12,7 +13,7 @@ const cand = (id: string, label: string, host: string | null = null, extra: Part
   label,
   host,
   lastAt: new Date().toISOString(),
-  excerpts: ['Готово'],
+  history: [{ from: 'session', at: new Date().toISOString(), text: 'Готово' }],
   lastIsQuestion: false,
   ...extra,
 })
@@ -41,10 +42,30 @@ describe('generic words and project names', () => {
     expect(r?.confident ?? false).toBe(false)
     if (r) expect(r.text).toBe(text)
   })
+  // a label that is one common noun: the word is usually a part of the sentence, only an address form makes it an address
+  const nouns = ['дизайн', 'радио', 'abyss'].map((label, n) => ({ ...(trio[0] as (typeof trio)[number]), id: `n${n}`, label }))
+  it.each(['напиши дизайн документ', 'дизайн, в целом, нравится', 'скажи радио играет или нет', 'радио, кажется, молчит'])(
+    'a one-word common label is not confident without an address form: %s',
+    (text) => {
+      const r = parseExplicit(text, nouns)
+      expect(r?.confident ?? false).toBe(false)
+      if (r) expect(r.text).toBe(text)
+    },
+  )
+  it.each([
+    ['ответь в дизайн да', 'n0', 'да'],
+    ['в сессию радио перезапусти движок', 'n1', 'перезапусти движок'],
+    ['abyss, жди этап один', 'n2', 'жди этап один'],
+  ])('a one-word label with an address form or a project name is confident: %s', (text, target, rest) => {
+    expect(parseExplicit(text, nouns)).toMatchObject({ target, text: rest, confident: true })
+  })
+  it('a hyphenated project name with a common part stays confident', () => {
+    const c = ['my-radio сервер', 'my-files тесты'].map((label, n) => ({ ...(trio[0] as (typeof trio)[number]), id: `h${n}`, label }))
+    expect(parseExplicit('ответь my-radio да', c)).toMatchObject({ target: 'h0', text: 'да', confident: true })
+  })
   it.each([
     ['ответь агпартс да, мержить', 't', 'да, мержить'],
     ['abyss, жди этап один', 'l', 'жди этап один'],
-    ['напиши abyss что готово', 'l', 'что готово'],
     ['reply to my-radio yes', 'r', 'yes'],
     ['відповідай в сесію agparts так', 't', 'так'],
     ['ответь abyss лаунчер да', 'l', 'да'],
@@ -57,6 +78,12 @@ describe('generic words and project names', () => {
     expect(parseExplicit('ответь agparts да', two)?.confident ?? false).toBe(false)
     expect(parseExplicit('ответь agparts тесты да', two)).toMatchObject({ target: 't', confident: true, text: 'да' })
   })
+  it.each(['скажи agparts привет', 'напиши abyss что готово', 'отправь my-radio отчёт'])(
+    'after a content verb even a project name is only a hint, the history decides: %s',
+    (text) => {
+      expect(parseExplicit(text, trio)).toMatchObject({ confident: false, text })
+    },
+  )
   it('after a content verb a fuzzy name is not enough', () => {
     expect(parseExplicit('напиши agpartss привет', trio)?.confident ?? false).toBe(false)
   })
@@ -109,8 +136,7 @@ describe('explicit addressing', () => {
     ['agparts, запускай тесты', 'id-a', 'запускай тесты'],
     ['ответь агпартс да, мержить', 'id-a', 'да, мержить'],
     ['ответь агпартс что всё ок', 'id-a', 'что всё ок'],
-    ['відповідай в сесію радіо ні', 'id-c', 'ні'],
-    ['скажи agparts привет', 'id-a', 'привет'],
+    ['відповідай в сесію my-radio ні', 'id-c', 'ні'],
   ])('%s', (text, target, rest) => {
     const r = parseExplicit(text, all)
     expect(r?.target).toBe(target)
@@ -228,6 +254,40 @@ async function ready(text: string, llm?: LlmService) {
   const cookie = await login(t, 'a@x.io')
   return { t, token, cookie }
 }
+
+describe('dialog history of a candidate', () => {
+  it.each([
+    'Миграций нет. Нужно ваше подтверждение.',
+    'Жду твоего слова на слияние.',
+    'Выбери в опроснике, что чиним.',
+    'Потрібне твоє рішення: потрібно твоє так',
+    'Катим?',
+  ])('an open request: %s', (text) => expect(looksLikeQuestion(text)).toBe(true))
+  it.each(['Дев обновлён, прод не трогал.', 'Жду агента по рецепту.', 'Жду исправление от кодера'])('not a request: %s', (text) =>
+    expect(looksLikeQuestion(text)).toBe(false),
+  )
+
+  it('holds the messages and the replies of the user; an answered question is not open', async () => {
+    const { t, token, cookie } = await ready('ответь agparts да, выкатывай')
+    await say(t, token, 'agparts', SID_A)
+    await say(t, token, 'deploy-server', SID_B)
+    const userId = (t.deps.db.$client.prepare('select user_id from messages limit 1').get() as { user_id: string }).user_id
+    t.deps.db.$client
+      .prepare("update messages set text = 'Нужно ваше подтверждение.', created_at = ? ")
+      .run(new Date(Date.now() - 60_000).toISOString())
+    expect(candidates(t.deps.db, userId).map((c) => c.lastIsQuestion)).toEqual([true, true])
+    await upload(t, cookie)
+    const after = candidates(t.deps.db, userId)
+    const a = after.find((c) => c.id === SID_A)
+    expect(a?.history.map((h) => [h.from, h.text])).toEqual([
+      ['user', 'да, выкатывай'],
+      ['session', 'Нужно ваше подтверждение.'],
+    ])
+    expect(a?.lastIsQuestion).toBe(false)
+    expect(after.find((c) => c.id === SID_B)?.lastIsQuestion).toBe(true)
+    expect(classifierPrompt('x', after)).toContain('USER: да, выкатывай')
+  })
+})
 
 describe('POST /api/app/replies', () => {
   it('no sessions: a draft without a target', async () => {

@@ -12,15 +12,19 @@ import { DEFAULT_THRESHOLD, isConfident, route } from './router'
 import type { Candidate, RouteOutput, Source } from './types'
 
 export const CANDIDATE_WINDOW_MS = 24 * 3600_000
-const MAX_EXCERPTS = 3
+export const MAX_HISTORY = 10
+const HISTORY_CHARS = 500
 
 const QUESTION_TAIL = /(?:shall I|should I|do you want|хочеш|хочешь|хотите|стоит ли|продовжити|продолжить)/i
-const looksLikeQuestion = (t: string) => {
+// spoken summaries ask without a question mark: "Нужно ваше подтверждение", "Жду твоего слова", "Выберите, с чего начать"
+const ASKS =
+  /(?:нуж(?:но|ен|на|ны)|жду|потріб(?:но|ен|на|ні)|чекаю)(?:\s+(?:на|от|від))?\s+(?:ваш|тво|вас|тебя|тебе)|выбери|вибер|подтверди|підтверд|утверди|затверд|(?:need|waiting for) your|please (?:confirm|choose|approve)/i
+export const looksLikeQuestion = (t: string) => {
   const s = t.trim()
-  return /\?[\s"'»)]*$/.test(s) || QUESTION_TAIL.test(s.slice(-120))
+  return /\?[\s"'»)]*$/.test(s) || QUESTION_TAIL.test(s.slice(-120)) || ASKS.test(s.slice(-200))
 }
 
-// Claude Code sessions that sent messages in the last 24 hours, the freshest first.
+// Claude Code sessions that sent messages in the last 24 hours, the freshest first, each with its recent dialog (the replies of the user included).
 export function candidates(db: Db, userId: string, now = Date.now()): Candidate[] {
   const since = new Date(now - CANDIDATE_WINDOW_MS).toISOString()
   const rows = db
@@ -40,11 +44,34 @@ export function candidates(db: Db, userId: string, now = Date.now()): Candidate[
         label: r.session,
         host: r.host,
         lastAt: r.at,
-        excerpts: [r.text.slice(0, 200)],
+        history: [{ from: 'session', at: r.at, text: r.text.slice(0, HISTORY_CHARS) }],
         lastIsQuestion: looksLikeQuestion(r.text),
       })
-    } else if (c.excerpts.length < MAX_EXCERPTS) c.excerpts.push(r.text.slice(0, 200))
+    } else if (c.history.length < MAX_HISTORY) c.history.push({ from: 'session', at: r.at, text: r.text.slice(0, HISTORY_CHARS) })
   }
+  const answers = db
+    .select({ cs: replies.claudeSession, text: replies.text, at: replies.createdAt })
+    .from(replies)
+    .where(
+      and(
+        eq(replies.userId, userId),
+        isNotNull(replies.claudeSession),
+        isNotNull(replies.text),
+        inArray(replies.status, ['new', 'delivered']),
+        gte(replies.createdAt, since),
+      ),
+    )
+    .orderBy(desc(replies.createdAt))
+    .limit(200)
+    .all()
+  for (const r of answers) {
+    const c = by.get(r.cs as string)
+    if (!c) continue
+    c.history.push({ from: 'user', at: r.at, text: (r.text as string).slice(0, HISTORY_CHARS) })
+    // an answered question is not open any more
+    if (r.at > c.lastAt) c.lastIsQuestion = false
+  }
+  for (const c of by.values()) c.history = c.history.sort((a, b) => b.at.localeCompare(a.at)).slice(0, MAX_HISTORY)
   return [...by.values()]
 }
 

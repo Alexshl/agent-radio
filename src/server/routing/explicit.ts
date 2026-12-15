@@ -74,7 +74,7 @@ export function similarity(a: string, b: string): number {
 const REPLY_VERBS = new Set(
   ['ответь', 'ответить', 'отвечай', 'відповідай', 'відповісти', 'відповідь', 'reply', 'respond', 'answer'].map((w) => w.toLowerCase()),
 )
-// verbs that usually start the content ("tell the server ...", "напиши тесты ..."): only a full label or the project name addresses after them
+// verbs that usually start the content ("tell the server ...", "напиши тесты ..."): a name after them is only a hint, the dialog history decides
 const CONTENT_VERBS = new Set(
   ['отправь', 'передай', 'скажи', 'напиши', 'відправ', 'надішли', 'перешли', 'tell', 'say', 'send', 'write'].map((w) => w.toLowerCase()),
 )
@@ -165,6 +165,9 @@ const GENERIC = new Set(
     'audit',
     'миграция',
     'migration',
+    'радио',
+    'радіо',
+    'radio',
   ].map(keyOf),
 )
 
@@ -181,15 +184,23 @@ interface Names {
   weak: string[]
 }
 
-function namesOf(c: Candidate, all: Candidate[]): Names {
-  const others = new Set(all.filter((o) => o !== c).flatMap((o) => wordsOf(o.label)))
-  const strong = [keyOf(c.label)]
+const tokensOf = (label: string) => label.split(/\s+/).map(keyOf)
+
+// `reply`: the sentence has an address form ("ответь ...", "в сессию ..."). Without it a label that is one common noun ("дизайн", "радио") is
+// only a weak hint: the word is more likely a part of the sentence ("напиши дизайн документ").
+function namesOf(c: Candidate, all: Candidate[], reply: boolean): Names {
+  const rest = all.filter((o) => o !== c)
+  const others = new Set(rest.flatMap((o) => wordsOf(o.label)))
+  const otherTokens = new Set(rest.flatMap((o) => tokensOf(o.label)))
+  const label = keyOf(c.label)
+  const strong: string[] = []
   const weak: string[] = []
+  ;(GENERIC.has(label) && !reply ? weak : strong).push(label)
   for (const w of wordsOf(c.label)) (GENERIC.has(w) || others.has(w) ? weak : strong).push(w)
-  // a hyphenated name spoken as one token ("my-radio") is the project name when none of its parts is generic or shared
+  // a hyphenated name spoken as one token ("my-radio") is the project name unless all its parts are generic or another label has the same token
   for (const tok of c.label.split(/\s+/)) {
     const parts = tok.split(/[-_]/).map(keyOf).filter(Boolean)
-    if (parts.length > 1 && keyOf(tok).length >= 3 && parts.every((w) => !GENERIC.has(w) && !others.has(w))) strong.push(keyOf(tok))
+    if (parts.length > 1 && parts.some((w) => !GENERIC.has(w)) && !otherTokens.has(keyOf(tok))) strong.push(keyOf(tok))
   }
   const hk = c.host ? keyOf(c.host) : ''
   if (hk.length >= 3) weak.push(hk)
@@ -259,7 +270,7 @@ export function parseExplicit(text: string, candidates: Candidate[]): ExplicitRe
     i++
   }
   if (i < toks.length && ABOUT.has((toks[i] as Tok).w) && (triggered || i > start0)) i++
-  const names = new Map(candidates.map((c) => [c.id, namesOf(c, candidates)]))
+  const names = new Map(candidates.map((c) => [c.id, namesOf(c, candidates, replyTrigger)]))
   let best: { target: string; n: number; score: number; tie: boolean; exact: boolean; strongFuzzy: number } | null = null
   for (let n = 3; n >= 1; n--) {
     if (i + n > toks.length) continue
@@ -277,7 +288,7 @@ export function parseExplicit(text: string, candidates: Candidate[]): ExplicitRe
       best = { target: top.id, n, score: top.s, tie, exact: top.exact, strongFuzzy: top.strongFuzzy }
   }
   if (!best || best.tie) return null
-  const confident = best.exact || (replyTrigger && !contentVerb && best.strongFuzzy >= CONFIDENT_FUZZY)
+  const confident = !contentVerb && (best.exact || (replyTrigger && best.strongFuzzy >= CONFIDENT_FUZZY))
   if (!confident) return { target: best.target, text, score: best.score, confident: false }
   const last = toks[i + best.n - 1] as Tok
   const rest = text
