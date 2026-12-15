@@ -116,6 +116,8 @@ final class MusicChannel {
 
     private(set) var info: QueueInfo?
     private var signature = ""
+    private var fetchedAt = Date.distantPast
+    static let maxAge: TimeInterval = 20 * 3600
     private var tracks: [QueueTrack] = []
     private var shuffle = false
     private var order: [Int] = []
@@ -141,8 +143,9 @@ final class MusicChannel {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                await self.refresh()
-                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                // /queue can be large: re-read only when older than ~20 h (source changes and failures re-read on their own)
+                if Date().timeIntervalSince(self.fetchedAt) > Self.maxAge { await self.refresh() }
+                try? await Task.sleep(nanoseconds: 600_000_000_000)
             }
         }
     }
@@ -155,6 +158,7 @@ final class MusicChannel {
         player?.pause()
         player = nil
         signature = ""
+        fetchedAt = .distantPast
         info = nil
         tracks = []
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -177,6 +181,7 @@ final class MusicChannel {
         guard let t = transport() else { log("music: queue: not signed in"); return }
         do {
             let q = try await t.queue()
+            fetchedAt = Date()
             apply(q)
         } catch { log("music: queue fetch FAILED \(error)") }
     }
