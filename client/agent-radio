@@ -102,6 +102,16 @@ claude_session() {
   if valid_session "${CLAUDE_CODE_SESSION_ID:-}"; then printf '%s' "$CLAUDE_CODE_SESSION_ID"; fi
 }
 
+# a summary went on air (or is held for the listener): mark this Claude Code session, so the radio hook does not ask for another one
+# even when the session transcript is written late (the hook compares the mark with the last user message)
+mark_aired() {
+  sid=$(claude_session)
+  [ -n "$sid" ] || return 0
+  d="${XDG_CACHE_HOME:-$HOME/.cache}/agent-radio/aired"
+  mkdir -p "$d" 2>/dev/null && : >"$d/$sid" 2>/dev/null
+  return 0
+}
+
 # json_say <session> <host> <text> <claude session or "">
 json_say() {
   case $JSON_TOOL in
@@ -311,6 +321,7 @@ cmd_say() {
   }
   common_errors
   status=$(printf '%s' "$HTTP_BODY" | jget status)
+  case $status in aired | queued | waiting) mark_aired ;; esac
   case $status in
     aired) echo "agent-radio: aired" ;;
     queued) echo "agent-radio: queued (a slow voice is synthesizing, it goes on air when ready)" ;;
@@ -364,6 +375,7 @@ cmd_play() {
   esac
   common_errors
   status=$(printf '%s' "$HTTP_BODY" | jget status)
+  case $status in aired | waiting) mark_aired ;; esac
   if [ "$status" = "aired" ]; then
     echo "agent-radio: on air"
   elif [ "$status" = "waiting" ]; then

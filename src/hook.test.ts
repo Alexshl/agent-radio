@@ -107,6 +107,35 @@ describe('agent-radio-hook.sh', () => {
     listening()
     expect(run('stop', [user('a'), bash('agent-radio say "x"'), user('b')])).not.toBe('')
   })
+
+  const ask = (id: string) => ({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: {} }] },
+  })
+  const result = (id: string, content: string) => ({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] },
+  })
+
+  it('never refuses a question twice in a row: a summary the transcript does not show yet must not loop the session', () => {
+    listening()
+    const refusal = JSON.parse(run('question', [user('hi')])).hookSpecificOutput.permissionDecisionReason
+    expect(run('question', [user('hi'), ask('q1'), result('q1', `PreToolUse:AskUserQuestion hook error: ${refusal}`)])).toBe('')
+    // a real answer of the user still opens a new window for the next question
+    expect(run('question', [user('hi'), ask('q1'), result('q1', 'User answered: yes')])).not.toBe('')
+  })
+
+  it('counts the aired mark of the CLI when it is newer than the user message', () => {
+    listening()
+    const sid = 'sess-1'
+    const marks = join(dir, '.cache/agent-radio/aired')
+    mkdirSync(marks, { recursive: true })
+    writeFileSync(join(marks, sid), '')
+    const at = (e: object, ts: string) => ({ ...e, timestamp: ts })
+    expect(run('question', [at(user('hi'), '2020-01-01T00:00:00Z')], { session_id: sid })).toBe('')
+    expect(run('question', [at(user('hi'), '2999-01-01T00:00:00Z')], { session_id: sid })).not.toBe('')
+    expect(run('question', [at(user('hi'), '2020-01-01T00:00:00Z')], { session_id: 'other' })).not.toBe('')
+  })
 })
 
 describe('install.sh hook wiring', () => {

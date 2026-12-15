@@ -1,6 +1,6 @@
 // Tests of the voice-reply side of the client: claude_session on say/play, `agent-radio inbox`, and the reply handling of the hook script.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { type IncomingMessage, type Server, createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -86,6 +86,13 @@ describe('claude_session on say and play', () => {
       expect(JSON.parse(seen.at(-1)?.body ?? '{}')).not.toHaveProperty('claude_session')
     })
   }
+
+  it('say marks the session as aired (the radio hook reads the mark), only with a valid session id', async () => {
+    await run(['say', 'hi'], { CLAUDE_CODE_SESSION_ID: SID })
+    expect(existsSync(join(homes.at(-1) ?? '', '.cache/agent-radio/aired', SID))).toBe(true)
+    await run(['say', 'hi'])
+    expect(existsSync(join(homes.at(-1) ?? '', '.cache/agent-radio/aired'))).toBe(false)
+  })
 
   it('play sends claude_session as a form field', async () => {
     const f = join(mkdtempSync(join(tmpdir(), 'ar-play-')), 'a.mp3')

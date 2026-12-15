@@ -45,8 +45,17 @@ def entries():
             except Exception:
                 continue
 
+from datetime import datetime
+
+def ts_of(e):
+    try:
+        return datetime.fromisoformat(str(e.get("timestamp")).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+GUARD_MARK = "agent-radio: "
 ask_ids = set()
-events = []  # chronological: ("user_text"|"ask_answer"|"radio")
+events = []  # chronological: ("user_text", ts) | ("ask_answer", ts) | ("radio", ts) | ("guard", ts)
 for e in entries():
     # skip subagents and injected meta messages (hook feedback, skill bodies, reminders)
     if e.get("isSidechain") or e.get("isMeta"):
@@ -62,26 +71,45 @@ for e in entries():
             cmd = str((c.get("input") or {}).get("command", ""))
             # a real invocation: at the start of the command or after ; & | ( — not a mention inside quotes
             if c.get("name") == "Bash" and RADIO_CALL.search(cmd):
-                events.append("radio")
+                events.append(("radio", ts_of(e)))
     elif e.get("type") == "user":
         if isinstance(content, str):
             if not content.startswith("<"):
-                events.append("user_text")
+                events.append(("user_text", ts_of(e)))
         elif isinstance(content, list):
             for c in content:
                 if c.get("type") == "tool_result" and c.get("tool_use_id") in ask_ids:
-                    events.append("ask_answer")
+                    body = c.get("content")
+                    body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+                    # this guard's own refusal is not an answer of the user
+                    events.append(("guard" if GUARD_MARK in body and "agent-radio say" in body else "ask_answer", ts_of(e)))
                 elif c.get("type") == "text" and not str(c.get("text", "")).startswith("<"):
-                    events.append("user_text")
+                    events.append(("user_text", ts_of(e)))
 
 # anything sent on air since the user last spoke (or last answered a question)?
-for ev in reversed(events):
+window_start = None
+for ev, ts in reversed(events):
     if ev == "radio":
+        sys.exit(0)
+    # the guard already refused once in this window: never twice (a summary the transcript does not show yet must not loop the session)
+    if ev == "guard":
         sys.exit(0)
     # a question answered inside the turn starts a new window for the next question,
     # but not for the end of the turn: one summary per user message is enough there
     if ev == "user_text" or (ev == "ask_answer" and mode == "question"):
+        window_start = ts
         break
+
+# the CLI marks the session after every summary (agent-radio say/play): a mark newer than the window counts as said,
+# even when the transcript is written late
+sid = str(data.get("session_id") or "")
+if re.fullmatch(r"[A-Za-z0-9-]{1,100}", sid) and window_start is not None:
+    mark = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-radio", "aired", sid)
+    try:
+        if os.path.getmtime(mark) >= window_start:
+            sys.exit(0)
+    except OSError:
+        pass
 
 REASONS = {
     "ru": (
