@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Acceptance test of a running agent-radio stack. Usage:  scripts/acceptance.sh <base_url> <api_key>
+# Acceptance test of a running agent-radio stack. Usage:  ACCEPT_KEY=<api_key> scripts/acceptance.sh <base_url>
+# (the key comes by the environment: an argument is visible to everybody in the process list)
 #
 #   0. all mounts                  a second station (user acceptance-second@example.invalid, created once and kept) exists too, and all four
 #                                  mounts (two stations x main MP3 + light /<id>-lo.aac) deliver bytes through the front
@@ -17,8 +18,9 @@
 set -uo pipefail
 
 BASE=${1:-}
-KEY=${2:-}
-[ -n "$BASE" ] && [ -n "$KEY" ] || { echo 'usage: scripts/acceptance.sh <base_url> <api_key>' >&2; exit 2; }
+KEY=${ACCEPT_KEY:-}
+unset ACCEPT_KEY
+[ -n "$BASE" ] && [ -n "$KEY" ] || { echo 'usage: ACCEPT_KEY=<api_key> scripts/acceptance.sh <base_url>' >&2; exit 2; }
 BASE=${BASE%/}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 CLI="$HERE/client/agent-radio"

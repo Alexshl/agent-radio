@@ -192,13 +192,21 @@ export class LlmService {
       }
       if (opts.webSearch) body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }]
       const r = await this.post(`${BASE.anthropic}/v1/messages`, headers, body, opts.timeoutMs)
-      const j = r as { content?: { type?: string; text?: string }[]; usage?: { input_tokens?: number; output_tokens?: number } }
+      const j = r as {
+        stop_reason?: string
+        content?: { type?: string; text?: string }[]
+        usage?: { input_tokens?: number; output_tokens?: number }
+      }
       text = (j.content ?? [])
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
         .map((b) => b.text)
         .join('\n')
       tin = j.usage?.input_tokens ?? 0
       tout = j.usage?.output_tokens ?? 0
+      if (j.stop_reason === 'max_tokens') {
+        this.addTokens(tin, tout)
+        throw new LlmError('bad_json', 'The model answer was cut off (max_tokens)')
+      }
     } else {
       const body = {
         model,
