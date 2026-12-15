@@ -1,0 +1,504 @@
+// Two-channel mode: the queue, signed track URLs, the voice long poll, presence, device-only delivery.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { eq } from 'drizzle-orm'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { messages, stations } from './db/schema'
+import { HOLD_MS, START_TIMEOUT_MS } from './delivery'
+import { DEVICE_PRESENT_MS, MAX_VOICE_POLLS_PER_USER } from './devices'
+import { TRACK_URL_TTL_MS } from './lib/signed-url'
+import { newId } from './lib/ids'
+import { type T, login, setup, userWithKey } from './test-utils'
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
+})
+afterEach(() => vi.useRealTimers())
+
+const advance = (ms: number) => vi.setSystemTime(Date.now() + ms)
+const auth = (token: string) => ({ Authorization: `Bearer ${token}` })
+const settle = () => new Promise((r) => setTimeout(r, 15))
+
+async function world(opts: Parameters<typeof setup>[0] = {}) {
+  const t = setup(opts)
+  const u = await userWithKey(t, 'a@x.io')
+  const cookie = await login(t, 'a@x.io')
+  return { t, ...u, cookie }
+}
+
+const poll = (t: T, cookie: string, device: string, wait = 0, signal?: AbortSignal) =>
+  t.req(`/api/app/voice/next?device=${device}&wait=${wait}`, { cookie, signal })
+type Msg = { id: string; session: string; text: string; durationSec: number | null; createdAt: string; audioUrl: string }
+const msgsOf = async (res: Response) => ((await res.json()) as { messages: Msg[] }).messages
+const state = (t: T, cookie: string, id: string, device: string, st: string) =>
+  t.req(`/api/app/voice/${id}/state`, { method: 'POST', cookie, json: { device, state: st } })
+const say = (t: T, token: string, text = 'hello') =>
+  t.req('/api/say', { method: 'POST', json: { session: 's', text }, headers: auth(token) })
+const deliveryOf = async (t: T, token: string, id: string) =>
+  (await (await t.req(`/api/messages/${id}`, { headers: auth(token) })).json()) as {
+    status: string
+    reason: string | null
+    attempts: number
+  }
+const rowOf = (t: T, id: string) => t.db.select().from(messages).where(eq(messages.id, id)).get()
+const setSource = (t: T, userId: string, source: unknown, musicOn = true) =>
+  t.db
+    .update(stations)
+    .set({ source: JSON.stringify(source), musicOn })
+    .where(eq(stations.userId, userId))
+    .run()
+const tick = async (t: T) => {
+  await settle()
+  await t.delivery.tick()
+}
+
+describe('GET /api/app/queue', () => {
+  it('is protected by the session', async () => {
+    const t = setup()
+    expect((await t.req('/api/app/queue')).status).toBe(401)
+  })
+
+  it('relay, silence and music switched off', async () => {
+    const { t, user, cookie } = await world()
+    const get = async () => (await (await t.req('/api/app/queue', { cookie })).json()) as Record<string, unknown>
+    expect(await get()).toEqual({ type: 'silence' })
+    setSource(t, user.id, { type: 'relay', url: 'https://radio.example/live.mp3' })
+    expect(await get()).toEqual({ type: 'relay', url: 'https://radio.example/live.mp3' })
+    setSource(t, user.id, { type: 'relay', url: 'https://radio.example/live.mp3' }, false)
+    expect(await get()).toEqual({ type: 'silence' })
+  })
+
+  it('folder and own playlists: tracks in the engine order with signed absolute urls', async () => {
+    const { t, user, cookie } = await world()
+    mkdirSync(join(t.music, 'Jazz'), { recursive: true })
+    mkdirSync(join(t.music, 'Rock'), { recursive: true })
+    writeFileSync(join(t.music, 'Jazz', 'b.mp3'), 'bbb')
+    writeFileSync(join(t.music, 'Jazz', 'a.mp3'), 'aaa')
+    writeFileSync(join(t.music, 'Rock', 'r.mp3'), 'rrr')
+    await t.library.scan()
+    type Q = { type: string; order: string; tracks: { id: string; title: string; artist: string; durationSec: number; url: string }[] }
+    const get = async () => (await (await t.req('/api/app/queue', { cookie })).json()) as Q
+
+    setSource(t, user.id, { type: 'playlist', dir: 'Jazz', order: 'shuffle' })
+    let q = await get()
+    expect(q).toMatchObject({ type: 'tracks', order: 'shuffle' })
+    expect(q.tracks.map((x) => x.title)).toEqual(['a.mp3', 'b.mp3'])
+    expect(q.tracks[0]).toMatchObject({ artist: 'Artist', durationSec: 100 })
+    expect(q.tracks[0]?.url).toMatch(/^http:\/\/radio\.test\/api\/track\/[^?]+\?e=\d+&s=[\w-]+$/)
+
+    setSource(t, user.id, { type: 'playlist', dir: '', order: 'ordered' })
+    q = await get()
+    expect(q.order).toBe('sequential')
+    expect(q.tracks).toHaveLength(3)
+
+    const ids = q.tracks.map((x) => x.id)
+    const created = await t.req('/api/app/playlists', {
+      method: 'POST',
+      cookie,
+      json: { name: 'mine', orderMode: 'ordered', trackIds: [ids[2], ids[0]] },
+    })
+    const pl = (await created.json()) as { id: string }
+    setSource(t, user.id, { type: 'userplaylist', playlistId: pl.id })
+    q = await get()
+    expect(q.order).toBe('sequential')
+    expect(q.tracks.map((x) => x.id)).toEqual([ids[2], ids[0]])
+  })
+})
+
+describe('GET /api/track/:id (signed)', () => {
+  async function urls() {
+    const w = await world()
+    writeFileSync(join(w.t.music, 'one.mp3'), '0123456789')
+    writeFileSync(join(w.t.music, 'two.mp3'), 'abcdef')
+    await w.t.library.scan()
+    setSource(w.t, w.user.id, { type: 'playlist', dir: '', order: 'ordered' })
+    const q = (await (await w.t.req('/api/app/queue', { cookie: w.cookie })).json()) as { tracks: { title: string; url: string }[] }
+    const rel = (u: string) => u.replace('http://radio.test', '')
+    return { ...w, one: rel(q.tracks[0]?.url ?? ''), two: rel(q.tracks[1]?.url ?? '') }
+  }
+
+  it('serves the file without a session, with Range', async () => {
+    const { t, one } = await urls()
+    const res = await t.req(one)
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('0123456789')
+    const part = await t.req(one, { headers: { Range: 'bytes=2-4' } })
+    expect(part.status).toBe(206)
+    expect(part.headers.get('content-range')).toBe('bytes 2-4/10')
+    expect(await part.text()).toBe('234')
+  })
+
+  it('a tampered signature or expiry, or the signature of another track: 403', async () => {
+    const { t, one, two } = await urls()
+    const u = new URL(`http://x${one}`)
+    const sig = u.searchParams.get('s') ?? ''
+    const exp = Number(u.searchParams.get('e'))
+    expect((await t.req(`${u.pathname}?e=${exp}&s=${sig.slice(0, -2)}AA`)).status).toBe(403)
+    expect((await t.req(`${u.pathname}?e=${exp + 1000}&s=${sig}`)).status).toBe(403)
+    expect((await t.req(`${u.pathname}?e=${exp}`)).status).toBe(403)
+    const other = new URL(`http://x${two}`)
+    expect((await t.req(`${u.pathname}?e=${exp}&s=${other.searchParams.get('s')}`)).status).toBe(403)
+  })
+
+  it('expired: 410', async () => {
+    const { t, one } = await urls()
+    advance(TRACK_URL_TTL_MS + 1000)
+    expect((await t.req(one)).status).toBe(410)
+  })
+
+  it('the signature stays out of the access log (the log prints the path only)', async () => {
+    const { t, one } = await urls()
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const prev = process.env.VITEST
+    delete process.env.VITEST
+    try {
+      await t.req(one)
+    } finally {
+      process.env.VITEST = prev
+    }
+    const lines = log.mock.calls.map((c) => String(c[0]))
+    log.mockRestore()
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.join('\n')).not.toMatch(/[?&]s=/)
+  })
+})
+
+describe('voice long poll and presence', () => {
+  it('validates the device id and the wait', async () => {
+    const { t, cookie } = await world()
+    expect((await poll(t, cookie, 'bad_id!')).status).toBe(400)
+    expect((await poll(t, cookie, 'ok-1', 26)).status).toBe(400)
+    expect((await t.req('/api/app/voice/next', { cookie })).status).toBe(400)
+    expect((await t.req('/api/app/voice/next?device=a', {})).status).toBe(401)
+  })
+
+  it('returns at once with wait=0 and empty after the wait', async () => {
+    const { t, cookie } = await world({ listeners: 0 })
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+    const res = await poll(t, cookie, 'd1', 0.05)
+    expect(await msgsOf(res)).toEqual([])
+  })
+
+  it('answers when a message arrives', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    const waiting = poll(t, cookie, 'd1', 5)
+    await settle()
+    const r = await say(t, token, 'wake up')
+    expect(r.status).toBe(200)
+    const list = await msgsOf(await waiting)
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({ text: 'wake up', session: 's', audioUrl: `/api/app/history/${list[0]?.id}/audio` })
+    expect(t.engine.push).not.toHaveBeenCalled()
+  })
+
+  it('an abort frees the poll; a new poll of the same device replaces the old one', async () => {
+    const { t, user, cookie } = await world({ listeners: 0 })
+    const ctrl = new AbortController()
+    const p = poll(t, cookie, 'd1', 20, ctrl.signal)
+    await settle()
+    expect(t.deps.devices.count(user.id)).toBe(1)
+    ctrl.abort()
+    await p
+    // no open poll left: presence ends DEVICE_PRESENT_MS after the last sighting
+    advance(DEVICE_PRESENT_MS + 1000)
+    expect(t.deps.devices.count(user.id)).toBe(0)
+
+    const first = poll(t, cookie, 'd2', 20)
+    await settle()
+    const second = poll(t, cookie, 'd2', 0.05)
+    expect(await msgsOf(await first)).toEqual([])
+    expect(await msgsOf(await second)).toEqual([])
+  })
+
+  it('limits the open polls per user', async () => {
+    const { t, cookie } = await world({ listeners: 0 })
+    const ctrl = new AbortController()
+    const open = Array.from({ length: MAX_VOICE_POLLS_PER_USER }, (_, i) => poll(t, cookie, `d${i}`, 20, ctrl.signal))
+    await settle()
+    expect((await poll(t, cookie, 'extra')).status).toBe(429)
+    // an already open device may poll again
+    const again = poll(t, cookie, 'd0', 0.05)
+    expect((await again).status).toBe(200)
+    ctrl.abort()
+    await Promise.all(open)
+  })
+
+  it('presence counts as listening: status, grace after DELETE, no hold change', async () => {
+    const { t, token, cookie, station } = await world({ listeners: 0 })
+    const status = async () =>
+      (await (await t.req('/api/status', { headers: auth(token) })).json()) as {
+        listeners: number
+        listening: boolean
+        reconnecting: boolean
+      }
+    expect(await status()).toMatchObject({ listeners: 0, listening: false })
+    await poll(t, cookie, 'd1')
+    expect(await status()).toMatchObject({ listeners: 1, listening: true, reconnecting: false })
+    // a second device counts too
+    await poll(t, cookie, 'd2')
+    expect((await status()).listeners).toBe(2)
+    // the engine hold looks at icecast only: nobody on the stream -> hold, whatever the devices do
+    expect(t.engine.setHold).toHaveBeenLastCalledWith(station.id, true)
+    expect(t.engine.setHold).not.toHaveBeenCalledWith(station.id, false)
+
+    expect((await t.req('/api/app/voice/device?device=d1', { method: 'DELETE', cookie })).status).toBe(200)
+    expect((await status()).listeners).toBe(1)
+    await t.req('/api/app/voice/device?device=d2', { method: 'DELETE', cookie })
+    // gone, but the 180 s grace of the last sighting still holds
+    expect(await status()).toMatchObject({ listeners: 0, listening: true, reconnecting: true })
+    advance(180_000 + 1000)
+    expect(await status()).toMatchObject({ listening: false })
+  })
+
+  it('a sighting is stored, so the grace survives a restart', async () => {
+    const { t, cookie, station } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    expect(t.deps.listeners.lastSeenAt(station.id)).toBe(Date.now())
+  })
+
+  it('stream listeners and devices add up; the hold follows icecast alone', async () => {
+    const { t, token, cookie, station } = await world({ listeners: 1 })
+    await poll(t, cookie, 'd1')
+    const s = (await (await t.req('/api/status', { headers: auth(token) })).json()) as { listeners: number }
+    expect(s.listeners).toBe(2)
+    expect(t.engine.setHold).toHaveBeenLastCalledWith(station.id, false)
+    t.state.listeners = 0
+    await t.deps.listeners.observe(station.id)
+    expect(t.engine.setHold).toHaveBeenLastCalledWith(station.id, true)
+  })
+})
+
+describe('device-only delivery', () => {
+  it('full cycle: onair -> started -> playing -> played -> aired, the engine is not used', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const r = (await (await say(t, token)).json()) as { id: string; status: string; listeners: number }
+    expect(r).toMatchObject({ status: 'aired', listeners: 1 })
+    expect(await deliveryOf(t, token, r.id)).toMatchObject({ status: 'on_air_queued' })
+    const list = await msgsOf(await poll(t, cookie, 'd1'))
+    expect(list.map((m) => m.id)).toEqual([r.id])
+    // not handed over twice in one round
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+
+    expect((await state(t, cookie, r.id, 'd1', 'started')).status).toBe(200)
+    expect(await deliveryOf(t, token, r.id)).toMatchObject({ status: 'playing' })
+    expect(rowOf(t, r.id)?.startedAt).toBe(Date.now())
+    // idempotent
+    await state(t, cookie, r.id, 'd1', 'started')
+    advance(5000)
+    await state(t, cookie, r.id, 'd1', 'played')
+    await state(t, cookie, r.id, 'd1', 'played')
+    await state(t, cookie, r.id, 'd1', 'failed')
+    await state(t, cookie, r.id, 'd1', 'started')
+    expect(await deliveryOf(t, token, r.id)).toMatchObject({ status: 'played' })
+    expect(rowOf(t, r.id)?.endedAt).toBe(Date.now())
+    await tick(t)
+    expect(await deliveryOf(t, token, r.id)).toMatchObject({ status: 'played' })
+    expect(t.engine.push).not.toHaveBeenCalled()
+    expect(t.engine.msgStates).not.toHaveBeenCalled()
+  })
+
+  it('the tick does not mark a device-only message as lost', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const r = (await (await say(t, token)).json()) as { id: string }
+    advance(10_000)
+    await poll(t, cookie, 'd1')
+    await tick(t)
+    expect(await deliveryOf(t, token, r.id)).toMatchObject({ status: 'on_air_queued' })
+  })
+
+  it('no start: offered once more, then failed (not_started)', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    advance(START_TIMEOUT_MS + 1000)
+    // (the poll kicks the tick, which offers the message again before the poll looks)
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued', attempts: 2 })
+    // at most twice per device
+    advance(START_TIMEOUT_MS + 1000)
+    await poll(t, cookie, 'd1')
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'failed', reason: 'not_started' })
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+  })
+
+  it('an open poll gets the second offer by itself', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    advance(START_TIMEOUT_MS + 1000)
+    const open = poll(t, cookie, 'd1', 5)
+    await settle()
+    await t.delivery.tick()
+    expect((await msgsOf(await open)).map((m) => m.id)).toEqual([id])
+  })
+
+  it('the device vanishes before the start: back to waiting, then delivered to the one that returns', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    advance(DEVICE_PRESENT_MS + 1000)
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'waiting' })
+    expect(rowOf(t, id)?.route).toBeNull()
+    // the device is back within the hold
+    const back = await poll(t, cookie, 'd1')
+    await tick(t)
+    expect(await msgsOf(back)).toEqual([])
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued' })
+    expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([id])
+    await state(t, cookie, id, 'd1', 'started')
+    await state(t, cookie, id, 'd1', 'played')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+  })
+
+  it('a message that nobody takes within the hold is skipped', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    advance(DEVICE_PRESENT_MS + 1000)
+    await tick(t)
+    advance(HOLD_MS)
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'skipped', reason: 'expired' })
+  })
+
+  it('a device that came later does not get earlier messages', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    await say(t, token)
+    advance(1000)
+    expect(await msgsOf(await poll(t, cookie, 'd2'))).toEqual([])
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+  })
+
+  it('failure: counts only when no other device started it', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    const a = (await (await say(t, token, 'a')).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    expect(await msgsOf(await poll(t, cookie, 'd2'))).toHaveLength(1)
+    await state(t, cookie, a.id, 'd1', 'started')
+    await state(t, cookie, a.id, 'd2', 'failed')
+    expect(await deliveryOf(t, token, a.id)).toMatchObject({ status: 'playing' })
+
+    const b = (await (await say(t, token, 'b')).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    await state(t, cookie, b.id, 'd1', 'failed')
+    expect(await deliveryOf(t, token, b.id)).toMatchObject({ status: 'on_air_queued' })
+    await state(t, cookie, b.id, 'd2', 'failed')
+    expect(await deliveryOf(t, token, b.id)).toMatchObject({ status: 'failed', reason: 'device_failed' })
+    await state(t, cookie, b.id, 'd1', 'started')
+    expect(await deliveryOf(t, token, b.id)).toMatchObject({ status: 'failed' })
+  })
+
+  it('a single device failing: failed', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, id, 'd1', 'started')
+    await state(t, cookie, id, 'd1', 'failed')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'failed', reason: 'device_failed' })
+  })
+
+  it('a playing message without "played" ends after its length plus a minute', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, id, 'd1', 'started')
+    advance(200_000)
+    await poll(t, cookie, 'd1')
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+  })
+
+  it('icecast unreachable but a device present: the message still reaches the device', async () => {
+    const { t, token, cookie } = await world({ listeners: null })
+    const nobody = await say(t, token)
+    expect(nobody.status).toBe(503)
+    await poll(t, cookie, 'd1')
+    const r = await say(t, token)
+    expect(r.status).toBe(200)
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+  })
+
+  it('an uploaded audio file goes to the device the same way', async () => {
+    const { t, user, cookie, station } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const id = newId()
+    const clip = join(t.dir, `${id}.mp3`)
+    writeFileSync(clip, 'x')
+    t.db
+      .insert(messages)
+      .values({
+        id,
+        userId: user.id,
+        session: 'audio',
+        text: 'Song',
+        status: 'waiting',
+        type: 'audio',
+        durationSec: 30,
+        clipPath: clip,
+        createdAt: new Date().toISOString(),
+      })
+      .run()
+    expect(await t.delivery.offer(id, station.id)).toBe('onair')
+    expect(t.engine.pushTrack).not.toHaveBeenCalled()
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toMatchObject([{ id, text: 'Song', durationSec: 30 }])
+  })
+
+  it("another user's message is refused", async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    const other = await userWithKey(t, 'b@x.io')
+    const otherCookie = await login(t, 'b@x.io')
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect((await state(t, otherCookie, id, 'd1', 'started')).status).toBe(404)
+    expect((await state(t, otherCookie, 'nope', 'd1', 'started')).status).toBe(404)
+    expect(await msgsOf(await poll(t, otherCookie, 'd9'))).toEqual([])
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued' })
+    expect(other.user.id).not.toBe('')
+    expect((await state(t, cookie, id, 'bad id', 'started')).status).toBe(400)
+    expect((await state(t, cookie, id, 'd1', 'bogus')).status).toBe(400)
+  })
+})
+
+describe('mixed: stream listener and a device', () => {
+  it('goes to the engine and to the device; the status follows the engine', async () => {
+    const { t, token, cookie } = await world({ listeners: 1 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string; listeners: number }
+    expect(t.engine.push).toHaveBeenCalledTimes(1)
+    expect(rowOf(t, id)?.route).toBe('both')
+    expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([id])
+    // device reports do not disturb it
+    await state(t, cookie, id, 'd1', 'failed')
+    await state(t, cookie, id, 'd1', 'played')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued' })
+    t.engine.msgStates.mockResolvedValue([{ id, state: 'playing', started: Date.now() / 1000 } as never])
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'playing' })
+    t.engine.msgStates.mockResolvedValue([{ id, state: 'done', started: Date.now() / 1000, ended: Date.now() / 1000 + 3 } as never])
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+  })
+
+  it('stream only: the old path is unchanged (route engine, not offered to devices)', async () => {
+    const { t, token, cookie } = await world({ listeners: 1 })
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(rowOf(t, id)?.route).toBe('engine')
+    await poll(t, cookie, 'd1')
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+  })
+})

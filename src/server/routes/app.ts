@@ -35,6 +35,7 @@ import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, update
 import { assertMayUpload, assertQuota, INCOMING_DIR, ingestFile, UPLOAD_EXT, UPLOAD_MAX_MB, uploadPolicy } from '../uploads'
 import { checkReachable } from './admin'
 import { receiveUpload } from './api'
+import { voiceRoutes } from './voice'
 import {
   type StationRow,
   levelFields,
@@ -210,7 +211,12 @@ export function appRoutes(deps: FullDeps) {
     const st = stationOf(c.get('user').id)
     const [up, listeners, title] = await Promise.all([icecast.isUp(st.id), icecast.listeners(st.id), icecast.title?.(st.id) ?? null])
     const file = airing.current(st.id)
-    return c.json({ up: up === true, listeners: listeners ?? 0, title: file ? file.title : title, file: !!file })
+    return c.json({
+      up: up === true,
+      listeners: (listeners ?? 0) + deps.devices.count(st.userId),
+      title: file ? file.title : title,
+      file: !!file,
+    })
   })
 
   r.put('/station/source', async (c) => {
@@ -840,6 +846,9 @@ export function appRoutes(deps: FullDeps) {
     if (!body.success) throw badRequest('invalid_body', 'Expected {count: 1..3} or {id}')
     return c.json(await replayMessages(deps, { user, station: stationOf(user.id), body: body.data }))
   })
+
+  // two-channel mode: the station's queue and the voice channel of a device
+  r.route('/', voiceRoutes(deps))
 
   return r
 }

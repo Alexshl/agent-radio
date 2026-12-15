@@ -4,6 +4,7 @@ import type { EngineApi } from './engine/client'
 import type { IcecastApi } from './icecast'
 import { Airing } from './airing'
 import { Delivery } from './delivery'
+import { DeviceHub } from './devices'
 import { ListenerTracker } from './listeners'
 import { Library } from './library'
 import { LrcLibClient } from './learn/lrclib'
@@ -43,6 +44,8 @@ export interface Deps {
   userLock?: UserLock
   // recent-listener grace (lastListenerSeenAt) and the confirmation of what was pushed to the engine
   listeners?: ListenerTracker
+  // two-channel mode: devices that play the music themselves and fetch voice messages by a long poll
+  devices?: DeviceHub
   delivery?: Delivery
   // learn mode: the AI model and the lyrics / notes preparation
   llm?: LlmService
@@ -57,7 +60,8 @@ export type FullDeps = Required<Deps>
 
 export function withDefaults(d: Deps): FullDeps {
   const airing = d.airing ?? new Airing()
-  const listeners = d.listeners ?? new ListenerTracker(d.db, d.icecast, undefined, undefined, d.engine)
+  const devices = d.devices ?? new DeviceHub(d.db)
+  const listeners = d.listeners ?? new ListenerTracker(d.db, d.icecast, undefined, undefined, d.engine, devices)
   const secrets = new SecretStore(d.db, () => getAppSecret(d.config))
   const llm = d.llm ?? new LlmService(d.db, d.config, secrets, d.fetchImpl)
   return {
@@ -71,7 +75,8 @@ export function withDefaults(d: Deps): FullDeps {
     registry: d.registry ?? new TtsRegistry(d.db, d.config, secrets, d.fetchImpl),
     airing,
     listeners,
-    delivery: d.delivery ?? new Delivery({ db: d.db, config: d.config, engine: d.engine, icecast: d.icecast, listeners, airing }),
+    devices,
+    delivery: d.delivery ?? new Delivery({ db: d.db, config: d.config, engine: d.engine, icecast: d.icecast, listeners, airing, devices }),
     fetchImpl: d.fetchImpl ?? fetch,
     resolver: d.resolver ?? defaultResolver,
     transport: d.transport ?? nodeTransport,

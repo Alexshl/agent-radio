@@ -3,6 +3,7 @@
 import { eq } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { stations } from './db/schema'
+import type { DeviceHub } from './devices'
 import type { EngineApi } from './engine/client'
 import type { IcecastApi } from './icecast'
 import { emitLive } from './live'
@@ -10,8 +11,11 @@ import { emitLive } from './live'
 export const LISTENER_GRACE_MS = 180_000
 
 export interface ListenerState {
-  // current listeners; null when icecast cannot be reached
+  // somebody listens = icecast listeners + present devices (two-channel mode); null when icecast cannot be reached and no device is present
   listeners: number | null
+  // icecast listeners only (null: unreachable), and the present devices: the engine decisions (hold, pushing to the stream) use the first
+  icecast: number | null
+  devices: number
   // listeners > 0, or somebody was seen within the grace window
   recentlyListening: boolean
   lastSeenAt: number | null
@@ -25,6 +29,8 @@ export class ListenerTracker {
     private graceMs = LISTENER_GRACE_MS,
     // tells the engine when a station gets (or loses) its last listener: a relay bed is held while nobody listens
     private engine?: Pick<EngineApi, 'setHold'>,
+    // devices in two-channel mode: they count as listeners, but never as stream listeners (the hold looks at icecast only)
+    private devices?: Pick<DeviceHub, 'count'>,
   ) {}
 
   lastSeenAt(stationId: string): number | null {
@@ -61,16 +67,18 @@ export class ListenerTracker {
 
   // asks icecast and records the sighting
   async observe(stationId: string): Promise<ListenerState> {
-    const listeners = await this.icecast.listeners(stationId)
+    const icecast = await this.icecast.listeners(stationId)
+    const owner = this.db.select({ userId: stations.userId }).from(stations).where(eq(stations.id, stationId)).get()
+    const devices = owner && this.devices ? this.devices.count(owner.userId) : 0
+    const listeners = icecast === null && devices === 0 ? null : (icecast ?? 0) + devices
     // the listener count (or the stream coming / going) changed: the open pages refetch the live state
     if (this.lastCount.has(stationId) && this.lastCount.get(stationId) !== listeners) {
-      const owner = this.db.select({ userId: stations.userId }).from(stations).where(eq(stations.id, stationId)).get()
       if (owner) emitLive(owner.userId, 'live')
     }
     this.lastCount.set(stationId, listeners)
-    await this.syncHold(stationId, listeners)
+    await this.syncHold(stationId, icecast)
     if ((listeners ?? 0) > 0) this.db.update(stations).set({ lastListenerSeenAt: this.now() }).where(eq(stations.id, stationId)).run()
-    return { listeners, recentlyListening: this.recentlyAt(stationId, listeners), lastSeenAt: this.lastSeenAt(stationId) }
+    return { listeners, icecast, devices, recentlyListening: this.recentlyAt(stationId, listeners), lastSeenAt: this.lastSeenAt(stationId) }
   }
 
   // every station: keeps lastListenerSeenAt fresh even when nobody calls the API

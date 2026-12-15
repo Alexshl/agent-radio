@@ -5,6 +5,10 @@
 //   onair    -> pushed to the engine, not started yet (re-pushed once after START_TIMEOUT_MS) -> failed (not_started)
 //   playing  -> the engine started it
 //   aired    -> played to the end (startedAt / endedAt)
+// Two-channel mode (devices fetch voice by a long poll, see devices.ts / voice.ts): with icecast listeners the message goes to the engine as
+// always (route 'engine', or 'both' when devices are present too; its status follows the engine). With only devices present it is not
+// pushed to the engine (route 'device'): onair -> a device reports "started" -> playing -> "played" -> aired; no start within
+// START_TIMEOUT_MS -> offered once more -> failed (not_started); every device gone before the start -> back to waiting (within HOLD_MS).
 import { basename, join } from 'node:path'
 import { and, eq, inArray } from 'drizzle-orm'
 import type { Db } from './db/client'
@@ -13,7 +17,7 @@ import type { FullDeps } from './deps'
 import type { EngineMsgState } from './engine/client'
 import { emitLive } from './live'
 import { introActive } from './learn/plays'
-import { LISTENER_GRACE_MS } from './listeners'
+import { LISTENER_GRACE_MS, type ListenerState } from './listeners'
 import { stationById } from './stations'
 
 export const HOLD_MS = LISTENER_GRACE_MS
@@ -22,7 +26,7 @@ export const START_TIMEOUT_MS = 30_000
 const LOST_AFTER_MS = 3_000
 
 export type MessageRow = typeof messages.$inferSelect
-type Part = Pick<FullDeps, 'db' | 'config' | 'engine' | 'icecast' | 'listeners' | 'airing'>
+type Part = Pick<FullDeps, 'db' | 'config' | 'engine' | 'icecast' | 'listeners' | 'airing' | 'devices'>
 
 export type DeliveryStatus = 'waiting' | 'queued' | 'on_air_queued' | 'playing' | 'played' | 'skipped' | 'failed'
 
@@ -71,7 +75,7 @@ export class Delivery {
   }
 
   // hands the clip to the engine (voice queue or the track queue of an uploaded file); throws when the engine refuses
-  async push(m: MessageRow) {
+  async push(m: MessageRow, route: 'engine' | 'both' = 'engine') {
     const { db, engine, airing } = this.deps
     const st = stationById(db, this.stationOf(m))
     if (!st) throw new Error('no station')
@@ -93,7 +97,37 @@ export class Delivery {
       throw e
     }
     if (m.type === 'audio' && m.attempts === 0) airing.start(st.id, m.text, (m.durationSec ?? 0) + 10)
-    patchMessage(db, m.id, { status: 'onair', pushedAt: this.now(), attempts: m.attempts + 1, reason: null })
+    patchMessage(db, m.id, { status: 'onair', pushedAt: this.now(), attempts: m.attempts + 1, reason: null, route })
+    if (route === 'both') this.deps.devices.wake(m.userId)
+  }
+
+  // two-channel mode, nobody on the stream: the clip is not pushed to the engine, the present devices fetch it by their voice poll
+  private handToDevices(m: MessageRow) {
+    const { db, devices } = this.deps
+    const claim = db
+      .update(messages)
+      .set({ status: 'onair', route: 'device', pushedAt: this.now(), attempts: m.attempts + 1, reason: null })
+      .where(and(eq(messages.id, m.id), eq(messages.status, 'waiting')))
+      .run()
+    if (claim.changes === 0) return
+    emitLive(m.userId, 'messages')
+    devices.wake(m.userId)
+  }
+
+  // Where a ready message goes now: the engine when the stream has listeners (and the devices too when some are present), otherwise the
+  // present devices. false = nobody to give it to (the caller holds or skips it).
+  private async dispatch(m: MessageRow, ls: ListenerState, stationId: string): Promise<boolean> {
+    if ((ls.icecast ?? 0) > 0) {
+      // learn mode: a spoken song intro is on air, the message waits for it (the 2 s tick pushes it afterwards)
+      if (introActive(this.deps.db, stationId, this.now())) return false
+      await this.push(m, ls.devices > 0 ? 'both' : 'engine')
+      return true
+    }
+    if (ls.devices > 0) {
+      this.handToDevices(m)
+      return true
+    }
+    return false
   }
 
   private stationOf(m: MessageRow): string {
@@ -108,17 +142,38 @@ export class Delivery {
     const m = messageById(db, id)
     if (!m) return 'skipped'
     const ls = await this.deps.listeners.observe(stationId)
-    // learn mode: a spoken song intro is on air, the message waits for it (the 2 s tick pushes it afterwards)
-    if ((ls.listeners ?? 0) > 0 && !introActive(db, stationId, this.now())) {
-      await this.push(m)
-      return 'onair'
-    }
+    if (await this.dispatch(m, ls, stationId)) return 'onair'
     if (this.now() - Date.parse(m.createdAt) < HOLD_MS) {
       patchMessage(db, id, { status: 'waiting', reason: null })
       return 'waiting'
     }
     patchMessage(db, id, { status: 'skipped', reason: 'nobody_listening' })
     return 'skipped'
+  }
+
+  // a device-routed message (no engine involved): the devices report "started" / "played" (voice.ts), this only watches the time
+  private checkDevice(m: MessageRow, now: number) {
+    const { db, devices } = this.deps
+    if (m.status === 'playing') {
+      // no "played" report: after the clip's length plus a minute it has surely finished
+      const started = m.startedAt ?? now
+      const limit = ((m.durationSec ?? 120) + 60) * 1000
+      if (now - started > limit) patchMessage(db, m.id, { status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
+      return
+    }
+    if (devices.present(m.userId).length === 0) {
+      // every device is gone before the start: hold it for the next one while the message is young
+      if (now - Date.parse(m.createdAt) < HOLD_MS) {
+        devices.reset(m.id)
+        patchMessage(db, m.id, { status: 'waiting', route: null, pushedAt: null, attempts: 0 })
+      } else patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
+      return
+    }
+    if (now - (m.pushedAt ?? now) < START_TIMEOUT_MS) return
+    if (m.attempts < 2) {
+      patchMessage(db, m.id, { pushedAt: now, attempts: m.attempts + 1 })
+      devices.wake(m.userId)
+    } else patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
   }
 
   // one pass over the open messages (the app runs it every 2 s)
@@ -142,17 +197,21 @@ export class Delivery {
     if (!open.length) return
     const now = this.now()
     let states: Map<string, EngineMsgState> | null = null
-    if (open.some((m) => m.status !== 'waiting')) {
+    if (open.some((m) => m.status !== 'waiting' && m.route !== 'device')) {
       try {
         states = new Map((await engine.msgStates()).map((s) => [s.id, s]))
       } catch {
         states = null
       }
     }
-    const heard = new Map<string, boolean>()
-    const hasListener = async (stationId: string) => {
-      if (!heard.has(stationId)) heard.set(stationId, ((await listeners.observe(stationId)).listeners ?? 0) > 0)
-      return heard.get(stationId) as boolean
+    const sampled = new Map<string, ListenerState>()
+    const sample = async (stationId: string) => {
+      let ls = sampled.get(stationId)
+      if (!ls) {
+        ls = await listeners.observe(stationId)
+        sampled.set(stationId, ls)
+      }
+      return ls
     }
     for (const m of open) {
       const stationId = this.stationOf(m)
@@ -162,9 +221,13 @@ export class Delivery {
             patchMessage(db, m.id, { status: 'failed', reason: 'push_failed' })
           } else if (now - Date.parse(m.createdAt) >= HOLD_MS) {
             patchMessage(db, m.id, { status: 'skipped', reason: 'expired' })
-          } else if ((await hasListener(stationId)) && !introActive(db, stationId, now)) {
-            await this.push(m)
+          } else {
+            await this.dispatch(m, await sample(stationId), stationId)
           }
+          continue
+        }
+        if (m.route === 'device') {
+          this.checkDevice(m, now)
           continue
         }
         if (!states) continue
@@ -189,7 +252,7 @@ export class Delivery {
           const lost = !s && since >= LOST_AFTER_MS
           const stuck = since >= START_TIMEOUT_MS && !(m.type === 'voice' && airing.current(stationId))
           if (!lost && !stuck) continue
-          if (m.attempts < 2 && m.clipPath) await this.push(m)
+          if (m.attempts < 2 && m.clipPath) await this.push(m, m.route === 'both' ? 'both' : 'engine')
           else if (stuck || lost) patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
         }
       } catch (e) {

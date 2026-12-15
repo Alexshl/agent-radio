@@ -343,7 +343,7 @@ export class LearnScheduler {
     // without a tracker (tests) everybody is listening
     if (!this.deps.listeners) return true
     try {
-      return ((await this.deps.listeners.observe(stationId)).listeners ?? 0) > 0
+      return ((await this.deps.listeners.observe(stationId)).icecast ?? 0) > 0
     } catch {
       return true
     }

@@ -9,6 +9,7 @@ import { authRoutes } from './routes/auth'
 import { controlRoutes } from './routes/control'
 import { internalRoutes } from './routes/internal'
 import { streamRoutes } from './routes/stream'
+import { trackRoutes } from './routes/track'
 import { refreshFolderPlaylists } from './stations'
 import { webRoutes } from './routes/web'
 import { UPLOAD_MAX_MB } from './uploads'
@@ -76,6 +77,8 @@ export function createApp(input: Deps & { fetchStream?: typeof fetch }) {
   app.use('/api/say', limit(64 * 1024))
 
   // browser routes (session cookie + CSRF) first, then the agent routes (Bearer key)
+  // signed single-track downloads of the two-channel queue (no session; before the Bearer-key routes of /api)
+  app.route('/api/track', trackRoutes(deps))
   app.route('/api/auth', authRoutes(deps))
   app.route('/api/app', appRoutes(deps))
   app.route('/api/admin', adminRoutes(deps))

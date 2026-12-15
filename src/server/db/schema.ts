@@ -116,6 +116,8 @@ export const messages = sqliteTable(
     attempts: integer('attempts').notNull().default(0),
     // why a message was not played: nobody_listening | expired | tts_failed | push_failed | not_started | engine_restarted
     reason: text('reason'),
+    // where a pushed message goes: null / engine (the stream) | device (two-channel mode: fetched by the app's voice poll, no engine) | both
+    route: text('route'),
     // the Claude Code session that sent the message (voice replies are delivered back to it); never shown to the browser
     claudeSession: text('claude_session'),
     createdAt: text('created_at').notNull(),
