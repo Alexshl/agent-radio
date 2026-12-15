@@ -18,11 +18,18 @@ final class ProbeLog: ObservableObject {
         return f
     }()
     init(sink: EventLog) { self.sink = sink }
+    /// current mode for every line sent to the server: notif | live | live+music
+    var mode: () -> String = { "notif" }
+    static let model: String = {
+        var u = utsname(); uname(&u)
+        let id = withUnsafeBytes(of: u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return "\(UIDevice.current.model) \(id)"
+    }()
 
     func add(_ message: String) {
         lines.append("\(formatter.string(from: Date())) \(message)")
         if lines.count > 400 { lines.removeFirst(lines.count - 400) }
-        sink.add("probe: \(message)")
+        sink.add("probe[\(Self.model) \(mode())]: \(message)")
     }
     var text: String { lines.joined(separator: "\n") }
 }
@@ -74,6 +81,10 @@ final class VoiceProbeController: NSObject, ObservableObject {
         self.api = api
         self.log = ProbeLog(sink: player.log)
         super.init()
+        log.mode = { [weak self] in
+            guard let self else { return "notif" }
+            return self.liveOn ? (self.music != nil ? "live+music" : "live") : "notif"
+        }
         UNUserNotificationCenter.current().delegate = self
         synth.delegate = self
         registerObservers()
@@ -190,7 +201,7 @@ final class VoiceProbeController: NSObject, ObservableObject {
     func setLive(_ on: Bool) {
         if on {
             guard !liveOn else { return }
-            if player.wantsPlaying { log.add("WARNING: the radio is playing, stop it before turning live voice on"); return }
+            if player.wantsPlaying { log.add("radio was playing, stopping it for live voice"); player.stop() }
             guard api() != nil else { log.add("live voice: not signed in"); return }
             liveOn = true
             log.add("live voice ON, \(state)")
