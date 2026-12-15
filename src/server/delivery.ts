@@ -172,8 +172,15 @@ export class Delivery {
     return 'skipped'
   }
 
-  // is the device still busy with another message handed over earlier (or playing one)? Then this one is only queued, not lost.
+  // Is every present device that got this message busy with another one? Busy = it plays an earlier message, or was handed one earlier that
+  // it has not finished (bounded by that message's length plus a minute, 5 minutes when unknown). Then this one is only queued, not lost.
   private deviceBusy(m: MessageRow, now: number): boolean {
+    const { devices } = this.deps
+    const mine = devices.present(m.userId).filter((d) => {
+      const r = devices.rec(m.id, d.id)
+      return r && r.offers > 0 && !r.failed
+    })
+    if (mine.length === 0) return false
     const others = this.deps.db
       .select()
       .from(messages)
@@ -186,11 +193,18 @@ export class Delivery {
         ),
       )
       .all()
-    return others.some((o) =>
-      o.status === 'playing'
-        ? now - (o.startedAt ?? now) < busyMs(o)
-        : o.pushedAt !== null && o.pushedAt < (m.pushedAt ?? now) && now - o.pushedAt < busyMs(o),
-    )
+    const busyWith = (o: MessageRow, device: string) => {
+      const r = devices.rec(o.id, device)
+      if (o.status === 'playing') {
+        // unknown to the hub (a restart): assumed to be this device's
+        if (devices.knows(o.id) && !r?.started) return false
+        if (r?.played || r?.failed) return false
+        return now - (o.startedAt ?? now) < busyMs(o)
+      }
+      if (!r || r.offers === 0 || r.started || r.played || r.failed) return false
+      return o.pushedAt !== null && o.pushedAt < (m.pushedAt ?? now) && now - o.pushedAt < busyMs(o)
+    }
+    return mine.every((d) => others.some((o) => busyWith(o, d.id)))
   }
 
   // a device-routed message (no engine involved): the devices report "started" / "played" (voice.ts), this only watches the time
@@ -234,7 +248,8 @@ export class Delivery {
     if (cur.type === 'audio') await engine.pushTrack(stationId, this.clipFile(cur), cur.id)
     else await engine.push(stationId, this.clipFile(cur), cur.id)
     if (cur.type === 'audio') airing.start(stationId, cur.text, (cur.durationSec ?? 0) + 10)
-    return patchIf(db, cur, { route: 'both', pushedAt: this.now(), attempts: cur.attempts + 1 })
+    // the engine's own re-push (once) is still available: its first push counts as attempt 1, whatever the device rounds were
+    return patchIf(db, cur, { route: 'both', pushedAt: this.now(), attempts: 1 })
   }
 
   // one pass over the open messages (the app runs it every 2 s)

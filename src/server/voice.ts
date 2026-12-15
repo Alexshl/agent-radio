@@ -1,6 +1,6 @@
 // Two-channel mode, server side of the app's voice channel (routes/voice.ts): what the user's station plays (the queue), the voice messages
 // a device has to fetch, and what a device reports about them. Contract: docs/voice-channel.md.
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, or } from 'drizzle-orm'
 import { messages } from './db/schema'
 import { patchIf } from './delivery'
 import type { Device } from './devices'
@@ -68,17 +68,24 @@ export function pendingVoice(deps: Pick<FullDeps, 'db' | 'devices'>, userId: str
     .where(
       and(
         eq(messages.userId, userId),
-        inArray(messages.status, ['onair', 'playing', 'aired', 'failed']),
         inArray(messages.route, ['device', 'both']),
+        // finished rows only from the window (the table keeps weeks of history)
+        or(
+          inArray(messages.status, ['onair', 'playing']),
+          and(inArray(messages.status, ['aired', 'failed']), gte(messages.pushedAt, now - POLL_GAP_MS)),
+        ),
       ),
     )
     .orderBy(asc(messages.createdAt))
     .all()
   const out = []
   for (const m of rows) {
-    if (!m.clipPath || (m.pushedAt ?? 0) < dev.presentSince || !deps.devices.canOffer(m.id, dev.id, m.pushedAt)) continue
-    const open = m.status === 'onair' || m.status === 'playing'
-    if (!open && (now - (m.pushedAt ?? 0) > POLL_GAP_MS || (m.status === 'failed' && m.reason !== 'not_started'))) continue
+    if (!m.clipPath || (m.pushedAt ?? 0) < dev.presentSince) continue
+    if (
+      (m.status === 'failed' && m.reason !== 'not_started') ||
+      !deps.devices.canOffer(m.id, dev.id, m.pushedAt, now - (m.pushedAt ?? 0) <= POLL_GAP_MS)
+    )
+      continue
     deps.devices.markOffered(m.id, dev.id, m.pushedAt)
     out.push({
       id: m.id,
@@ -106,12 +113,14 @@ export function reportDeviceState(deps: Pick<FullDeps, 'db' | 'devices'>, userId
   if (!m) throw notFound('Message not found')
   devices.refresh(userId, device)
   if (m.route !== 'device' && m.route !== 'both') return
-  const handed = m.status !== 'waiting' || devices.handedTo(id, device)
+  const handed = (m.status !== 'waiting' && m.status !== 'skipped') || devices.handedTo(id, device)
   if (!handed) return
   devices.report(id, device, state)
-  if (m.route === 'both') return
   const now = Date.now()
-  const lateOk = m.status === 'failed' && m.reason === 'not_started'
+  // a late true report wins over the engine's / the timeout's verdict: not_started, or expired while the message waited
+  const lateOk = (m.status === 'failed' && m.reason === 'not_started') || (m.status === 'skipped' && m.reason === 'expired')
+  // a mixed message follows the engine, except for that late word of a device
+  if (m.route === 'both' && !lateOk) return
   const open = m.status === 'onair' || m.status === 'playing' || m.status === 'waiting'
   if (state === 'started') {
     if (m.status !== 'playing' && (open || lateOk))

@@ -315,10 +315,11 @@ describe('device-only delivery', () => {
     const { id } = (await (await say(t, token)).json()) as { id: string }
     expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
     advance(START_TIMEOUT_MS + 1000)
-    await poll(t, cookie, 'd1')
+    // the second offer (the first response may have been lost); the tick then starts round 2
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
     await tick(t)
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued', attempts: 2 })
-    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
     // at most twice per device
     advance(START_TIMEOUT_MS + 1000)
     await poll(t, cookie, 'd1')
@@ -684,5 +685,88 @@ describe('queue edge cases', () => {
     expect(await get()).toEqual({ type: 'silence' })
     setSource(t, user.id, { type: 'playlist', dir: '../etc', order: 'shuffle' })
     expect(await get()).toEqual({ type: 'silence' })
+  })
+})
+
+describe('lost responses, late words, engine retry, per-device queue', () => {
+  it('a lost poll response: the second offer 30 s later, also for mixed and finished messages, never after a report', async () => {
+    const { t, token, cookie } = await world({ listeners: 1 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    // the response never arrived: nothing reported, polling again at once gives nothing, after 30 s the same message
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+    advance(31_000)
+    t.engine.msgStates.mockResolvedValue([{ id, state: 'done', started: Date.now() / 1000 - 5, ended: Date.now() / 1000 } as never])
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+    expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([id])
+    // at most twice
+    advance(31_000)
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+  })
+
+  it('late started / played win over an expired or engine-failed message', async () => {
+    const { t, token, cookie, user } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    t.db.update(messages).set({ status: 'skipped', reason: 'expired' }).where(eq(messages.id, id)).run()
+    await state(t, cookie, id, 'd1', 'played')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+    // a mixed message the engine failed
+    const b = newId()
+    t.db
+      .insert(messages)
+      .values({
+        id: b,
+        userId: user.id,
+        session: 's',
+        text: 'b',
+        status: 'failed',
+        reason: 'not_started',
+        route: 'both',
+        pushedAt: Date.now(),
+        createdAt: new Date().toISOString(),
+      })
+      .run()
+    await state(t, cookie, b, 'd1', 'played')
+    expect(rowOf(t, b)?.status).toBe('aired')
+  })
+
+  it('pushing a device message to the engine leaves the engine one re-push', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    advance(START_TIMEOUT_MS + 1000)
+    await poll(t, cookie, 'd1')
+    await tick(t)
+    expect(rowOf(t, id)?.attempts).toBe(2)
+    t.state.listeners = 1
+    await tick(t)
+    expect(rowOf(t, id)).toMatchObject({ route: 'both', attempts: 1 })
+  })
+
+  it('the queue is per device: another device that is free does not time out with the first', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const a = (await (await say(t, token, 'a')).json()) as { id: string }
+    advance(10)
+    await poll(t, cookie, 'd1')
+    const b = (await (await say(t, token, 'b')).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, a.id, 'd1', 'started')
+    // a second device joins and is offered b only; it is not busy: b times out normally for it
+    advance(10)
+    await poll(t, cookie, 'd2')
+    const c = (await (await say(t, token, 'c')).json()) as { id: string }
+    expect((await msgsOf(await poll(t, cookie, 'd2'))).map((m) => m.id)).toEqual([c.id])
+    advance(START_TIMEOUT_MS + 1000)
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    await tick(t)
+    // c is offered to d1 as well (busy) and d2 (free): not busy overall, so the timeout runs
+    expect(rowOf(t, c.id)?.attempts).toBe(2)
+    expect(rowOf(t, b.id)?.attempts).toBe(1)
   })
 })

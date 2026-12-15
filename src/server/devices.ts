@@ -10,6 +10,7 @@ import { emitLive } from './live'
 export const DEVICE_PRESENT_MS = 60_000
 export const MAX_VOICE_POLLS_PER_USER = 10
 export const MAX_DEVICE_OFFERS = 2
+export const RE_OFFER_MS = 30_000
 export const DEVICE_ID = /^[A-Za-z0-9-]{1,64}$/
 // bookkeeping of a message is dropped after this long (a message is long finished by then)
 const TRACK_TTL_MS = 3 * 3600_000
@@ -32,6 +33,8 @@ interface Rec {
   // how many times it was handed to the device, and the hand-over round (pushedAt) of the last time
   offers: number
   round: number | null
+  // when it was handed to the device the last time (a response may be lost on the way)
+  offeredAt: number
   started: boolean
   played: boolean
   failed: boolean
@@ -179,6 +182,10 @@ export class DeviceHub {
     return t
   }
 
+  knows(id: string): boolean {
+    return this.msgs.has(id)
+  }
+
   rec(id: string, deviceId: string): Rec | undefined {
     return this.msgs.get(id)?.recs.get(deviceId)
   }
@@ -187,23 +194,27 @@ export class DeviceHub {
     const t = this.track(id)
     let r = t.recs.get(deviceId)
     if (!r) {
-      r = { offers: 0, round: null, started: false, played: false, failed: false }
+      r = { offers: 0, round: null, offeredAt: 0, started: false, played: false, failed: false }
       t.recs.set(deviceId, r)
     }
     return r
   }
 
-  // may the device get the message in this hand-over round (pushedAt)? Never after it started or played it; at most MAX_DEVICE_OFFERS
-  // times, once per round.
-  canOffer(id: string, deviceId: string, round: number | null): boolean {
+  // may the device get the message now? Never after it started or played it; at most MAX_DEVICE_OFFERS times. A new hand-over round (pushedAt)
+  // allows the next offer at once; inside the same round only when `retryOk` (inside the poll-gap window) and the first offer is older than
+  // RE_OFFER_MS without any report: its response may have been lost (the phone changed networks with the poll open).
+  canOffer(id: string, deviceId: string, round: number | null, retryOk = false): boolean {
     const r = this.rec(id, deviceId)
-    return !r || (!r.started && !r.played && r.offers < MAX_DEVICE_OFFERS && r.round !== round)
+    if (!r) return true
+    if (r.started || r.played || r.offers >= MAX_DEVICE_OFFERS) return false
+    return r.round !== round || (retryOk && this.now() - r.offeredAt >= RE_OFFER_MS)
   }
 
   markOffered(id: string, deviceId: string, round: number | null) {
     const r = this.recOf(id, deviceId)
     r.offers++
     r.round = round
+    r.offeredAt = this.now()
   }
 
   // a device report; started / played are final for that device (idempotent), failed clears a start of the same device
