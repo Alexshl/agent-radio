@@ -51,7 +51,8 @@ type Phase =
       alternatives: Alternative[]
       listOpen: boolean
     }
-  | { k: 'failed'; id: string | null; error: string }
+  // final: recording again would not help (there is no session to answer)
+  | { k: 'failed'; id: string | null; error: string; final?: boolean }
 
 const BARS = 18
 const R = S.remote.reply
@@ -137,8 +138,9 @@ export function VoiceReply({
     [release],
   )
 
-  const fromAnswer = (a: { id: string; status: string; text: string | null; error: string | null }): Phase =>
-    a.status === 'draft' ? { k: 'draft', id: a.id, text: a.text ?? '' } : { k: 'failed', id: a.id, error: a.error ?? S.common.error }
+  // (the stored error is a technical English text for the log, the user sees the translated one)
+  const fromAnswer = (a: { id: string; status: string; text: string | null }): Phase =>
+    a.status === 'draft' ? { k: 'draft', id: a.id, text: a.text ?? '' } : { k: 'failed', id: a.id, error: R.sttError }
 
   // the answer of a routed reply (upload or retry): sent, a confirmation / pick panel, or an error
   function applyAnswer(json: RoutedAnswer & { id: string; status: string }) {
@@ -165,10 +167,10 @@ export function VoiceReply({
     if (routed && json.status === 'draft') {
       // no sessions to answer: nothing to send to
       void discard(json.id)
-      setPhase({ k: 'failed', id: null, error: R.noSessions })
+      setPhase({ k: 'failed', id: null, error: R.noSessions, final: true })
       return
     }
-    setPhase(fromAnswer({ id: json.id, status: json.status, text: json.text ?? null, error: json.error ?? null }))
+    setPhase(fromAnswer({ id: json.id, status: json.status, text: json.text ?? null }))
   }
 
   async function upload(blob: Blob, mime: string, my: number) {
@@ -422,7 +424,7 @@ export function VoiceReply({
             </div>
           </div>
           <div className="muted vr-hint">
-            {R.recording}. {R.limit}
+            {R.recording} · {R.limit}
           </div>
           <button type="button" className="btn ghost vr-btn vr-full" onClick={cancelRecording}>
             {R.cancel}
@@ -563,10 +565,12 @@ export function VoiceReply({
                 {R.retry}
               </button>
             )}
-            <button type="button" className="btn vr-btn" onClick={() => void rerecord(phase.id)}>
-              <Mic size={20} aria-hidden="true" />
-              {R.rerecord}
-            </button>
+            {!phase.final && (
+              <button type="button" className="btn vr-btn" onClick={() => void rerecord(phase.id)}>
+                <Mic size={20} aria-hidden="true" />
+                {R.rerecord}
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -576,7 +580,7 @@ export function VoiceReply({
               setPhase({ k: 'idle' })
             }}
           >
-            {R.cancel}
+            {phase.final ? R.close : R.cancel}
           </button>
         </div>
       )}
