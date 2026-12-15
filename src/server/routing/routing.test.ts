@@ -228,9 +228,9 @@ async function say(t: ReturnType<typeof setup>, token: string, session: string, 
   })
   expect(res.status).toBe(200)
 }
-const upload = (t: ReturnType<typeof setup>, cookie: string) => {
+const upload = (t: ReturnType<typeof setup>, cookie: string, bytes = 1) => {
   const form = new FormData()
-  form.set('audio', new File(['v'], 'r.webm', { type: 'audio/webm' }))
+  form.set('audio', new File(['v'.repeat(bytes)], 'r.webm', { type: 'audio/webm' }))
   return t.req('/api/app/replies', { method: 'POST', body: form, cookie })
 }
 const rowOf = (t: ReturnType<typeof setup>, id: string) =>
@@ -310,6 +310,13 @@ describe('POST /api/app/replies', () => {
     // the session's inbox gets it
     const inbox = await t.req(`/api/replies?session=${SID_A}`, { headers: { Authorization: `Bearer ${token}` } })
     expect(JSON.stringify(await inbox.json())).toContain('да, согласен')
+  })
+
+  it('a recording of two minutes is not cut by the JSON body limit', async () => {
+    const { t, token, cookie } = await ready('да, согласен')
+    await say(t, token, 'agparts', SID_A)
+    expect((await upload(t, cookie, 3 * 1024 * 1024)).status).toBeLessThan(300)
+    expect((await upload(t, cookie, 12 * 1024 * 1024)).status).toBe(413)
   })
 
   it('explicit name with two sessions: delivered with the name stripped', async () => {

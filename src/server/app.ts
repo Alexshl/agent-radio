@@ -66,7 +66,7 @@ export function createApp(input: Deps & { fetchStream?: typeof fetch }) {
       c.req.path === '/api/app/library/upload'
         ? (UPLOAD_MAX_MB + 4) * 1024 * 1024
         : // a voice reply: one recording of up to 10 MB
-          /^\/api\/app\/messages\/[^/]+\/reply$/.test(c.req.path)
+          /^\/api\/app\/(?:messages\/[^/]+\/reply|replies)$/.test(c.req.path)
           ? 11 * 1024 * 1024
           : c.req.path.startsWith('/api/app/playlists')
             ? 1024 * 1024
