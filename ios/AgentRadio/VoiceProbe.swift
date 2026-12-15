@@ -58,7 +58,9 @@ final class VoiceProbeController: NSObject, ObservableObject {
     /// two channels: music straight from the station's source, voice overlaid by the app
     @Published var directMusic = false
     @Published private(set) var musicNote: String?
-    private var music: AVPlayer?
+    private var musicChannel: MusicChannel?
+    private var voiceChannel: VoiceChannel?
+    private var voicePlayback: ProbeVoicePlayback?
     private static let duckVolume: Float = 0.25
 
     let log: ProbeLog
@@ -83,7 +85,7 @@ final class VoiceProbeController: NSObject, ObservableObject {
         super.init()
         log.mode = { [weak self] in
             guard let self else { return "notif" }
-            return self.liveOn ? (self.music != nil ? "live+music" : "live") : "notif"
+            return self.liveOn ? (self.musicChannel != nil ? "live+music" : "live") : "notif"
         }
         UNUserNotificationCenter.current().delegate = self
         synth.delegate = self
@@ -207,64 +209,102 @@ final class VoiceProbeController: NSObject, ObservableObject {
             log.add("live voice ON, \(state)")
             configureSession(duck: false)
             startSilentLoop()
-            if directMusic { Task { await startMusic() } }
-            MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = true
-            seen = []
-            lastPoll = nil
-            pollTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    guard let self else { return }
-                    await self.pollOnce()
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                }
-            }
+            if directMusic { startTwoChannel() } else { startHistoryPoll() }
         } else {
             guard liveOn else { return }
-            pollTask?.cancel()
-            pollTask = nil
+            stopHistoryPoll()
+            stopTwoChannel()
             synth.stopSpeaking(at: .immediate)
             speechPlayer?.stop()
             silent?.stop()
             silent = nil
-            stopMusic()
             liveOn = false
             MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = false
+            MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled = false
             do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false)", error) }
             log.add("live voice OFF, \(state)")
         }
     }
 
-    /// plays the station's music source on the device, not through the mixed radio stream
-    private func startMusic() async {
-        guard let api = api() else { return }
-        do {
-            let r = try await api.radio()
-            guard case let .relay(u, name) = r.station.source, let url = URL(string: u) else {
-                musicNote = "Напрямую пока только станции; папки и плейлисты — когда будет API"
-                log.add("direct music: source is not a relay station, skipped")
-                return
+    /// the old mode: the radio stream or the /app/history poll
+    private func startHistoryPoll() {
+        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = true
+        seen = []
+        lastPoll = nil
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.pollOnce()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
-            let p = AVPlayer(url: url)
-            p.automaticallyWaitsToMinimizeStalling = true
-            p.play()
-            music = p
-            musicNote = "Музыка напрямую: \(name ?? url.host ?? "станция")"
-            log.add("direct music started, host=\(url.host ?? "?")")
-        } catch { log.add("direct music: radio info failed \(error)") }
+        }
     }
 
-    private func stopMusic() {
-        guard music != nil else { return }
-        music?.pause()
-        music = nil
-        musicNote = nil
-        log.add("direct music stopped")
+    private func stopHistoryPoll() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    /// two channels: music from /queue straight on the device, voice from the /voice/next long poll; /stream and the history poll are not used
+    private func startTwoChannel() {
+        guard musicChannel == nil else { return }
+        let remote = MPRemoteCommandCenter.shared()
+        remote.nextTrackCommand.isEnabled = false
+        remote.previousTrackCommand.isEnabled = false
+        let transport: () -> VoiceTransport? = { [weak self] in self?.api() }
+        let logLine: (String) -> Void = { [weak self] in self?.log.add($0) }
+
+        let music = MusicChannel(transport: transport, log: logLine)
+        music.onKind = { has in
+            remote.nextTrackCommand.isEnabled = has
+            remote.previousTrackCommand.isEnabled = has
+        }
+        music.onNote = { [weak self] in self?.musicNote = $0 }
+        musicChannel = music
+
+        let playback = ProbeVoicePlayback(transport: transport, log: logLine)
+        playback.willSpeak = { [weak self] in
+            guard let self else { return }
+            self.speaking = true
+            self.configureSession(duck: true)
+            self.musicChannel?.setVolume(Self.duckVolume)
+            self.log.add("music ducked to \(Self.duckVolume)")
+        }
+        playback.didSpeak = { [weak self] in
+            guard let self else { return }
+            self.speaking = false
+            self.endDuck()
+        }
+        voicePlayback = playback
+
+        let voice = VoiceChannel(deviceId: ProbeDevice.id(), transport: transport, playback: playback, log: logLine)
+        voiceChannel = voice
+        music.start()
+        voice.start()
+    }
+
+    private func stopTwoChannel() {
+        guard musicChannel != nil else { return }
+        voiceChannel?.stop()
+        voiceChannel = nil
+        voicePlayback = nil
+        musicChannel?.stop()
+        musicChannel = nil
+        speaking = false
+        log.add("two-channel mode stopped")
     }
 
     func setDirectMusic(_ on: Bool) {
         directMusic = on
         guard liveOn else { return }
-        if on { Task { await startMusic() } } else { stopMusic() }
+        if on { stopHistoryPoll(); startTwoChannel() } else { stopTwoChannel(); startHistoryPoll() }
+    }
+
+    /// the station's source or music switch changed (see observeSource)
+    func sourceChanged() { musicChannel?.sourceChanged() }
+
+    func observeSource(_ changes: AnyPublisher<String?, Never>) {
+        changes.removeDuplicates().dropFirst().sink { [weak self] _ in self?.sourceChanged() }.store(in: &cancellables)
     }
 
     private func logSession(_ what: String, _ error: Error) {
@@ -322,7 +362,6 @@ final class VoiceProbeController: NSObject, ObservableObject {
         defer { speaking = false }
         log.add("speak \(m.id.prefix(8)) \(state)")
         configureSession(duck: true)
-        if let music { music.volume = Self.duckVolume; log.add("direct music ducked to \(Self.duckVolume)") }
         if let data = await serverClip(api, m.id), let p = try? AVAudioPlayer(data: data) {
             p.delegate = self
             speechPlayer = p
@@ -335,13 +374,19 @@ final class VoiceProbeController: NSObject, ObservableObject {
             log.add("playing FALLBACK on-device speech")
             await wait { synth.speak(u); return true }
         }
-        if let music {
+        endDuck()
+    }
+
+    /// gives the music (ours or other apps') its volume back after a phrase
+    private func endDuck() {
+        if let music = musicChannel, music.isPlaying {
             // our own music: duck by volume, keep the session active so it keeps playing
-            music.volume = 1
-            log.add("direct music volume back to 1")
+            music.setVolume(1)
+            log.add("music volume back to 1")
             if liveOn { configureSession(duck: false) }
             return
         }
+        musicChannel?.setVolume(1)
         // give the other audio its volume back
         silent?.pause()
         do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false) after speech", error) }
@@ -391,12 +436,14 @@ final class VoiceProbeController: NSObject, ObservableObject {
 
     private func registerRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
-        let list: [(String, MPRemoteCommand)] = [("play", c.playCommand), ("pause", c.pauseCommand), ("togglePlayPause", c.togglePlayPauseCommand), ("nextTrack", c.nextTrackCommand)]
+        let list: [(String, MPRemoteCommand)] = [("play", c.playCommand), ("pause", c.pauseCommand), ("togglePlayPause", c.togglePlayPauseCommand), ("nextTrack", c.nextTrackCommand), ("previousTrack", c.previousTrackCommand)]
         for (name, command) in list {
             command.addTarget { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.liveOn else { return }
                     self.log.add("remote command \(name) received \(self.state)")
+                    if name == "nextTrack" { self.musicChannel?.next() }
+                    if name == "previousTrack" { self.musicChannel?.previous() }
                 }
                 return .success
             }

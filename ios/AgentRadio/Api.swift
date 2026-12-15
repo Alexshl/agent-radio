@@ -99,9 +99,15 @@ struct Api {
         return URLSession(configuration: cfg)
     }()
 
-    private func request(_ method: String, _ path: String, body: Encodable? = nil) async throws -> Data {
-        var req = URLRequest(url: origin.appendingPathComponent("api").appendingPathComponent(path))
+    private func request(_ method: String, _ path: String, body: Encodable? = nil, query: [URLQueryItem] = [], timeout: TimeInterval? = nil) async throws -> Data {
+        var url = origin.appendingPathComponent("api").appendingPathComponent(path)
+        if !query.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.queryItems = query
+            url = parts.url ?? url
+        }
+        var req = URLRequest(url: url)
         req.httpMethod = method
+        if let timeout { req.timeoutInterval = timeout }
         let cookie = origin.scheme == "https" ? "__Host-ar_session" : "ar_session"
         req.setValue("\(cookie)=\(token)", forHTTPHeaderField: "Cookie")
         // the server's CSRF check accepts its own origin
@@ -206,5 +212,35 @@ extension Api {
     func historyAudio(id: String) async throws -> Data { try await request("GET", "app/history/\(id)/audio") }
     /// asks the server to synthesize the clip of a message that has none yet
     func synthesize(id: String) async throws { _ = try await request("POST", "app/history/\(id)/synthesize") }
+}
+
+// MARK: - Two-channel mode (see VoiceProbeChannels.swift)
+
+extension Api: VoiceTransport {
+    func queue() async throws -> QueueInfo {
+        try JSONDecoder().decode(QueueInfo.self, from: try await request("GET", "app/queue"))
+    }
+
+    func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] {
+        // the server holds the request for up to `wait` s, so the 15 s idle timeout would cut it
+        let data = try await request("GET", "app/voice/next", query: [URLQueryItem(name: "device", value: device), URLQueryItem(name: "wait", value: String(wait))], timeout: TimeInterval(wait) + 15)
+        return try JSONDecoder().decode(VoiceNextResponse.self, from: data).messages
+    }
+
+    func voiceState(id: String, device: String, state: String) async throws {
+        struct B: Encodable { let device: String; let state: String }
+        _ = try await request("POST", "app/voice/\(id)/state", body: B(device: device, state: state))
+    }
+
+    func voiceDeviceGone(device: String) async throws {
+        _ = try await request("DELETE", "app/voice/device", query: [URLQueryItem(name: "device", value: device)])
+    }
+
+    /// `path` is the server-relative audioUrl, e.g. /api/app/history/<id>/audio
+    func voiceAudio(path: String) async throws -> Data {
+        var p = path
+        if p.hasPrefix("/api/") { p.removeFirst(5) } else if p.hasPrefix("/") { p.removeFirst() }
+        return try await request("GET", p)
+    }
 }
 #endif

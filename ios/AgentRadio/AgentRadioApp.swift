@@ -1,4 +1,7 @@
 import SwiftUI
+#if VOICE_PROBE
+import Combine
+#endif
 
 @main
 struct AgentRadioApp: App {
@@ -24,7 +27,9 @@ struct AgentRadioApp: App {
         vr.resumeRadio = { [weak player] in player?.play() }
         _reply = StateObject(wrappedValue: vr)
         #if VOICE_PROBE
-        _probe = StateObject(wrappedValue: VoiceProbeController(player: player, api: { [weak store] in store?.currentApi }))
+        let probe = VoiceProbeController(player: player, api: { [weak store] in store?.currentApi })
+        probe.observeSource(store.$radio.map { r in r.map { "\($0.station.source)|\($0.station.musicOn.map(String.init) ?? "-")" } }.eraseToAnyPublisher())
+        _probe = StateObject(wrappedValue: probe)
         #endif
         // player diagnostics to the server, like the web player: every 15 s, what the in-app log gained
         Task { @MainActor [weak player, weak store] in
