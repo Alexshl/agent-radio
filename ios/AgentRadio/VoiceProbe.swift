@@ -48,6 +48,11 @@ final class VoiceProbeController: NSObject, ObservableObject {
     // live voice
     @Published private(set) var liveOn = false
     @Published private(set) var speaking = false
+    /// two channels: music straight from the station's source, voice overlaid by the app
+    @Published var directMusic = false
+    @Published private(set) var musicNote: String?
+    private var music: AVPlayer?
+    private static let duckVolume: Float = 0.25
 
     let log: ProbeLog
     private let player: RadioPlayer
@@ -191,6 +196,7 @@ final class VoiceProbeController: NSObject, ObservableObject {
             log.add("live voice ON, \(state)")
             configureSession(duck: false)
             startSilentLoop()
+            if directMusic { Task { await startMusic() } }
             MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = true
             seen = []
             lastPoll = nil
@@ -209,11 +215,45 @@ final class VoiceProbeController: NSObject, ObservableObject {
             speechPlayer?.stop()
             silent?.stop()
             silent = nil
+            stopMusic()
             liveOn = false
             MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = false
             do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false)", error) }
             log.add("live voice OFF, \(state)")
         }
+    }
+
+    /// plays the station's music source on the device, not through the mixed radio stream
+    private func startMusic() async {
+        guard let api = api() else { return }
+        do {
+            let r = try await api.radio()
+            guard case let .relay(u, name) = r.station.source, let url = URL(string: u) else {
+                musicNote = "Напрямую пока только станции; папки и плейлисты — когда будет API"
+                log.add("direct music: source is not a relay station, skipped")
+                return
+            }
+            let p = AVPlayer(url: url)
+            p.automaticallyWaitsToMinimizeStalling = true
+            p.play()
+            music = p
+            musicNote = "Музыка напрямую: \(name ?? url.host ?? "станция")"
+            log.add("direct music started, host=\(url.host ?? "?")")
+        } catch { log.add("direct music: radio info failed \(error)") }
+    }
+
+    private func stopMusic() {
+        guard music != nil else { return }
+        music?.pause()
+        music = nil
+        musicNote = nil
+        log.add("direct music stopped")
+    }
+
+    func setDirectMusic(_ on: Bool) {
+        directMusic = on
+        guard liveOn else { return }
+        if on { Task { await startMusic() } } else { stopMusic() }
     }
 
     private func logSession(_ what: String, _ error: Error) {
@@ -271,6 +311,7 @@ final class VoiceProbeController: NSObject, ObservableObject {
         defer { speaking = false }
         log.add("speak \(m.id.prefix(8)) \(state)")
         configureSession(duck: true)
+        if let music { music.volume = Self.duckVolume; log.add("direct music ducked to \(Self.duckVolume)") }
         if let data = await serverClip(api, m.id), let p = try? AVAudioPlayer(data: data) {
             p.delegate = self
             speechPlayer = p
@@ -282,6 +323,13 @@ final class VoiceProbeController: NSObject, ObservableObject {
             u.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first ?? "en-US")
             log.add("playing FALLBACK on-device speech")
             await wait { synth.speak(u); return true }
+        }
+        if let music {
+            // our own music: duck by volume, keep the session active so it keeps playing
+            music.volume = 1
+            log.add("direct music volume back to 1")
+            if liveOn { configureSession(duck: false) }
+            return
         }
         // give the other audio its volume back
         silent?.pause()
@@ -393,6 +441,8 @@ struct VoiceProbeView: View {
             }
             Section("Живой голос") {
                 Toggle("Живой голос", isOn: Binding(get: { probe.liveOn }, set: { probe.setLive($0) }))
+                Toggle("Музыка напрямую (2 канала)", isOn: Binding(get: { probe.directMusic }, set: { probe.setDirectMusic($0) }))
+                if let n = probe.musicNote { Text(verbatim: n).font(.caption).foregroundStyle(.secondary) }
                 if probe.speaking { Text("Говорит…").foregroundStyle(.secondary) }
             }
             Section("Журнал") {
