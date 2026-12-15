@@ -2,11 +2,11 @@
 // a device has to fetch, and what a device reports about them. Contract: docs/voice-channel.md.
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { messages } from './db/schema'
-import { patchMessage } from './delivery'
+import { patchIf } from './delivery'
 import type { Device } from './devices'
 import type { FullDeps } from './deps'
 import { notFound } from './lib/http'
-import { signedTrackUrl } from './lib/signed-url'
+import { trackUrlSigner } from './lib/signed-url'
 import { type StationRow, parseSource } from './stations'
 import { getPlaylist } from './playlists'
 
@@ -24,46 +24,61 @@ export type QueueView =
 export const QUEUE_CAP = 5000
 
 // What the station plays now, in the order the engine uses for that source (folder: by path; own playlist: by position).
+// A missing or empty folder / playlist plays nothing: silence.
 export function queueView(deps: Pick<FullDeps, 'db' | 'config' | 'library'>, st: StationRow): QueueView {
   if (!st.musicOn) return { type: 'silence' }
   const src = parseSource(st.source)
   if (src.type === 'relay') return { type: 'relay', url: src.url }
   if (src.type === 'silence') return { type: 'silence' }
-  const view = (list: { id: string; title: string; artist: string; durationSec: number }[], ordered: boolean): QueueView => ({
-    type: 'tracks',
-    order: ordered ? 'sequential' : 'shuffle',
-    tracks: list.slice(0, QUEUE_CAP).map((t) => ({
-      id: t.id,
-      title: t.title,
-      artist: t.artist,
-      durationSec: t.durationSec,
-      url: signedTrackUrl(deps.config, t.id),
-    })),
-  })
-  if (src.type === 'playlist') return view(deps.library.matching({ dir: src.dir }, QUEUE_CAP).tracks, src.order === 'ordered')
+  const view = (list: { id: string; title: string; artist: string; durationSec: number }[], ordered: boolean): QueueView => {
+    if (list.length === 0) return { type: 'silence' }
+    const sign = trackUrlSigner(deps.config)
+    return {
+      type: 'tracks',
+      order: ordered ? 'sequential' : 'shuffle',
+      tracks: list
+        .slice(0, QUEUE_CAP)
+        .map((t) => ({ id: t.id, title: t.title, artist: t.artist, durationSec: t.durationSec, url: sign(t.id) })),
+    }
+  }
   try {
+    if (src.type === 'playlist') return view(deps.library.matching({ dir: src.dir }, QUEUE_CAP).tracks, src.order === 'ordered')
     const pl = getPlaylist(deps.db, st.userId, src.playlistId)
     return view(pl.tracks, pl.orderMode === 'ordered')
   } catch {
-    // the playlist is gone: the engine would not play anything either
+    // the folder or the playlist is gone: the engine would not play anything either
     return { type: 'silence' }
   }
 }
 
 export const audioPath = (id: string) => `/api/app/history/${id}/audio`
 
-// The messages to hand to the device now (oldest first), marked as handed over. Device-routed and mixed messages that are on air, pushed
-// after the device became present, each at most twice per device (once per hand-over round).
+// a message the device missed (a gap between two polls) is still handed over this long after the push
+export const POLL_GAP_MS = 180_000
+
+// The messages to hand to the device now (oldest first), marked as handed over: device-routed and mixed messages pushed after the device
+// became present. Besides the ones on air this includes the ones that finished meanwhile (the engine played a mixed one, another device
+// played a device one) within POLL_GAP_MS of the push: a device that has not started or played it must still get it. Never to a device
+// that started or played it; at most twice, once per hand-over round.
 export function pendingVoice(deps: Pick<FullDeps, 'db' | 'devices'>, userId: string, dev: Device) {
+  const now = Date.now()
   const rows = deps.db
     .select()
     .from(messages)
-    .where(and(eq(messages.userId, userId), inArray(messages.status, ['onair', 'playing']), inArray(messages.route, ['device', 'both'])))
+    .where(
+      and(
+        eq(messages.userId, userId),
+        inArray(messages.status, ['onair', 'playing', 'aired', 'failed']),
+        inArray(messages.route, ['device', 'both']),
+      ),
+    )
     .orderBy(asc(messages.createdAt))
     .all()
   const out = []
   for (const m of rows) {
     if (!m.clipPath || (m.pushedAt ?? 0) < dev.presentSince || !deps.devices.canOffer(m.id, dev.id, m.pushedAt)) continue
+    const open = m.status === 'onair' || m.status === 'playing'
+    if (!open && (now - (m.pushedAt ?? 0) > POLL_GAP_MS || (m.status === 'failed' && m.reason !== 'not_started'))) continue
     deps.devices.markOffered(m.id, dev.id, m.pushedAt)
     out.push({
       id: m.id,
@@ -77,9 +92,10 @@ export function pendingVoice(deps: Pick<FullDeps, 'db' | 'devices'>, userId: str
   return out
 }
 
-// A device reports what it did with an own message. Idempotent; a finished message never moves back; a message that follows the engine
-// (route engine / both) is not touched; with several devices the first "started" / "played" wins and "failed" counts only when no device
-// is playing it and every device that got it has failed.
+// A device reports what it did with an own message. Idempotent. Reports of every message that went to devices are recorded per device
+// (also the mixed ones, whose status follows the engine). For a device-only message: the first started / played sets the status, also for a
+// message that went back to waiting (the device had it) or failed as not_started (a late true report wins); a finished message never moves
+// back; failed is final only when nobody started it and no present device can still play it.
 export function reportDeviceState(deps: Pick<FullDeps, 'db' | 'devices'>, userId: string, id: string, device: string, state: DeviceState) {
   const { db, devices } = deps
   const m = db
@@ -88,22 +104,23 @@ export function reportDeviceState(deps: Pick<FullDeps, 'db' | 'devices'>, userId
     .where(and(eq(messages.id, id), eq(messages.userId, userId)))
     .get()
   if (!m) throw notFound('Message not found')
-  devices.touch(userId, device)
-  if (m.route !== 'device' || (m.status !== 'onair' && m.status !== 'playing')) return
+  devices.refresh(userId, device)
+  if (m.route !== 'device' && m.route !== 'both') return
+  const handed = m.status !== 'waiting' || devices.handedTo(id, device)
+  if (!handed) return
+  devices.report(id, device, state)
+  if (m.route === 'both') return
   const now = Date.now()
-  const started = devices.startedBy(id)
-  const failed = devices.failedBy(id)
+  const lateOk = m.status === 'failed' && m.reason === 'not_started'
+  const open = m.status === 'onair' || m.status === 'playing' || m.status === 'waiting'
   if (state === 'started') {
-    started.add(device)
-    failed.delete(device)
-    if (m.status === 'onair') patchMessage(db, id, { status: 'playing', startedAt: now, reason: null })
+    if (m.status !== 'playing' && (open || lateOk))
+      patchIf(db, m, { status: 'playing', startedAt: m.startedAt ?? now, endedAt: null, reason: null })
   } else if (state === 'played') {
-    started.add(device)
-    patchMessage(db, id, { status: 'aired', startedAt: m.startedAt ?? now, endedAt: now, reason: null })
-  } else {
-    failed.add(device)
-    started.delete(device)
-    if (started.size > 0) return
-    if (devices.offeredTo(id).every((d) => failed.has(d))) patchMessage(db, id, { status: 'failed', reason: 'device_failed', endedAt: now })
+    if (open || lateOk) patchIf(db, m, { status: 'aired', startedAt: m.startedAt ?? now, endedAt: now, reason: null })
+  } else if (m.status === 'onair' || m.status === 'playing') {
+    if (devices.anyStarted(id)) return
+    const canStill = devices.present(userId).some((d) => !devices.rec(id, d.id)?.failed)
+    if (!canStill) patchIf(db, m, { status: 'failed', reason: 'device_failed', endedAt: now })
   }
 }

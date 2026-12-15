@@ -8,7 +8,7 @@ What the user's station plays now:
 
 - relay: `{"type":"relay","url"}`
 - folder or own playlist: `{"type":"tracks","order":"shuffle"|"sequential","tracks":[{id,title,artist,durationSec,url}]}` (at most 5000, in the order the engine uses: a folder by path, an own playlist by position)
-- silence, or music switched off: `{"type":"silence"}`
+- silence, music switched off, or a missing / empty folder or playlist: `{"type":"silence"}`
 
 `url` is absolute (`PUBLIC_URL`) and signed: `/api/track/<id>?e=<expiry ms>&s=<signature>`. The signature is an HMAC-SHA256 with the app secret over purpose + track id + expiry (24 h), compared in constant time. The route needs no session and serves only that track's file, with `Range`. Bad signature: 403, expired: 410, unknown track: 404. The signature is in the query string, which neither the app log (path only) nor the front proxy log keeps.
 
@@ -18,17 +18,20 @@ Long poll. `device` matches `[A-Za-z0-9-]{1,64}`. Answer: `{"messages":[{id,sess
 
 - An open poll, or one seen within 60 s, means the device is present. An abort of the request frees the poll.
 - At most 10 devices with an open poll per user (429 `too_many_polls`); a new poll of the same device replaces its old one.
-- A device never gets a message handed over before it became present, and gets each message at most twice (once per hand-over round).
+- A device never gets a message handed over before it became present, gets each message at most twice (once per hand-over round) and never again after it reported `started` or `played`. A message that finished meanwhile (the engine played a mixed one, another device played a device one) is still offered, up to 180 s after the push, to every device that was present at the push and has not reported it. The client dedupes by message id and REPEATS its last report when it gets an id it already knows.
 
 `DELETE /api/app/voice/device?device=<id>` ends the presence at once.
 
 ## `POST /api/app/voice/:id/state`
 
-Body `{"device","state":"started"|"played"|"failed"}`. Own messages only (404 otherwise); idempotent; a finished message never moves back. With several devices the first `started` / `played` sets the status, and `failed` counts only when no device is playing the message and every device that got it has failed (reason `device_failed`).
+Body `{"device","state":"started"|"played"|"failed"}`. Own messages only (404 otherwise); idempotent (the client may repeat a report any time); a finished message never moves back. Reports are recorded per device for device-only and mixed messages; a mixed message's status still follows the engine. A report is accepted while the message is back in `waiting` (if the device had it; after an app restart any device may report a message whose stored route is `device`/`both`) and after `failed`/`not_started` (a late true report wins). A report refreshes the sighting of a present device only; it never brings a deleted or long gone device back. With several devices the first `started` / `played` sets the status, and `failed` counts only when nobody started it and no present device can still play it (reason `device_failed`).
 
 ## Presence and delivery
 
 - "Somebody listens" for agents is Icecast listeners plus present devices: `listeners` and `listening` of `/api/status` and of the say / play / replay result, the live view. Every sighting also refreshes `stations.lastListenerSeenAt`, so the 180 s grace survives an app restart. The engine hold (stop downloading relays) looks at Icecast listeners only. With Icecast unreachable and no device present the old 503 stays; with a device present the message still reaches the device.
 - Icecast listeners present: the message is pushed to the engine as before and, when devices are present, also handed to them (`messages.route = 'both'`); its status follows the engine and device reports are ignored.
-- Only devices present (`route = 'device'`, nothing is pushed to the engine): onair, then `started` gives playing, `played` gives aired. No `started` within 30 s: offered once more, then failed (`not_started`). Every device gone before the start: back to waiting while the message is younger than the 180 s hold, then it goes to whoever returns. A playing message without `played` ends after its length plus a minute.
+- A message behind another one that the device is playing (or was handed over earlier and is unfinished, bounded by its length plus a minute, 5 minutes when unknown) does not run the start timeout. When a stream listener connects while a device message is unstarted, it is also pushed to the engine at once (`route = 'both'`).
+- Only devices present (`route = 'device'`, nothing is pushed to the engine): onair, then `started` gives playing, `played` gives aired. No `started` within 30 s: offered once more; if round 2 also gets none, the message is held once as waiting while younger than 180 s (no third offer to a device), then failed (`not_started`). Every device gone before the start: back to waiting (the route is kept) while the message is younger than the 180 s hold, then it goes to whoever returns. A playing message without `played` ends after its length plus a minute.
 - Uploaded audio (`/api/play`) and the routing announcements go to devices the same way; learn-mode intros stay engine-only.
+
+Presence is not instant on a crash: after the app dies, agents may still see `listening` for up to about 240 s (60 s presence plus the 180 s grace).

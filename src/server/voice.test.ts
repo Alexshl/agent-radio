@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { messages, stations } from './db/schema'
-import { HOLD_MS, START_TIMEOUT_MS } from './delivery'
+import { HOLD_MS, START_TIMEOUT_MS, patchIf } from './delivery'
 import { DEVICE_PRESENT_MS, MAX_VOICE_POLLS_PER_USER } from './devices'
 import { TRACK_URL_TTL_MS } from './lib/signed-url'
 import { newId } from './lib/ids'
@@ -315,16 +315,28 @@ describe('device-only delivery', () => {
     const { id } = (await (await say(t, token)).json()) as { id: string }
     expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
     advance(START_TIMEOUT_MS + 1000)
-    // (the poll kicks the tick, which offers the message again before the poll looks)
-    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    await poll(t, cookie, 'd1')
     await tick(t)
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued', attempts: 2 })
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
     // at most twice per device
+    advance(START_TIMEOUT_MS + 1000)
+    await poll(t, cookie, 'd1')
+    await tick(t)
+    // round 2 got no start: held once inside the hold window (back through waiting, no third offer to the device), then failed
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued', attempts: 3 })
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+    await tick(t)
     advance(START_TIMEOUT_MS + 1000)
     await poll(t, cookie, 'd1')
     await tick(t)
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'failed', reason: 'not_started' })
     expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+    // a late true report still wins
+    await state(t, cookie, id, 'd1', 'started')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'playing' })
+    await state(t, cookie, id, 'd1', 'played')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
   })
 
   it('an open poll gets the second offer by itself', async () => {
@@ -347,7 +359,7 @@ describe('device-only delivery', () => {
     advance(DEVICE_PRESENT_MS + 1000)
     await tick(t)
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'waiting' })
-    expect(rowOf(t, id)?.route).toBeNull()
+    expect(rowOf(t, id)?.route).toBe('device')
     // the device is back within the hold
     const back = await poll(t, cookie, 'd1')
     await tick(t)
@@ -500,5 +512,177 @@ describe('mixed: stream listener and a device', () => {
     expect(rowOf(t, id)?.route).toBe('engine')
     await poll(t, cookie, 'd1')
     expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+  })
+})
+
+describe('per-device bookkeeping', () => {
+  it('a message queued behind another one the device plays does not time out', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const a = (await (await say(t, token, 'a')).json()) as { id: string }
+    advance(10)
+    const b = (await (await say(t, token, 'b')).json()) as { id: string }
+    expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([a.id, b.id])
+    await state(t, cookie, a.id, 'd1', 'started')
+    // a long clip (unknown length: 5 min cap): b waits well beyond the start timeout
+    for (let i = 0; i < 4; i++) {
+      advance(START_TIMEOUT_MS)
+      await poll(t, cookie, 'd1')
+      await tick(t)
+    }
+    expect(await deliveryOf(t, token, b.id)).toMatchObject({ status: 'on_air_queued', attempts: 1 })
+    await state(t, cookie, a.id, 'd1', 'played')
+    await state(t, cookie, b.id, 'd1', 'started')
+    expect(await deliveryOf(t, token, b.id)).toMatchObject({ status: 'playing' })
+  })
+
+  it('a mixed message the engine finished is still offered to a device that polled late; a started one is not offered again', async () => {
+    const { t, token, cookie } = await world({ listeners: 1 })
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    await state(t, cookie, id, 'd1', 'played')
+    t.engine.msgStates.mockResolvedValue([{ id, state: 'done', started: Date.now() / 1000, ended: Date.now() / 1000 + 2 } as never])
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+    // d2 was present at the push and has not reported: still gets it, d1 does not
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+    expect((await msgsOf(await poll(t, cookie, 'd2'))).map((m) => m.id)).toEqual([id])
+  })
+
+  it('a device message another device played is still offered to a present device that has not reported', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, id, 'd1', 'started')
+    await state(t, cookie, id, 'd1', 'played')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+    expect((await msgsOf(await poll(t, cookie, 'd2'))).map((m) => m.id)).toEqual([id])
+  })
+
+  it('no repeat to a device that started it, also after an engine re-push changes pushedAt', async () => {
+    const { t, token, cookie } = await world({ listeners: 1 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    await state(t, cookie, id, 'd1', 'started')
+    // the engine does not know the clip: it is pushed again (new pushedAt)
+    advance(5000)
+    await t.delivery.tick()
+    await tick(t)
+    expect(rowOf(t, id)?.attempts).toBe(2)
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
+  })
+
+  it('reports while the message is back in waiting are accepted', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(await msgsOf(await poll(t, cookie, 'd1'))).toHaveLength(1)
+    advance(DEVICE_PRESENT_MS + 1000)
+    await tick(t)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'waiting' })
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, id, 'd1', 'started')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'playing' })
+  })
+
+  it('after an app restart (empty hub) a report for a message of a stored device route is accepted', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    ;(t.deps.devices as unknown as { msgs: Map<string, unknown> }).msgs.clear()
+    t.db.update(messages).set({ status: 'waiting', pushedAt: null }).where(eq(messages.id, id)).run()
+    await state(t, cookie, id, 'd1', 'played')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+    // an engine-routed message is never touched by reports
+    const e = newId()
+    t.db
+      .insert(messages)
+      .values({
+        id: e,
+        userId: rowOf(t, id)?.userId ?? '',
+        session: 's',
+        text: 'e',
+        status: 'onair',
+        route: 'engine',
+        createdAt: new Date().toISOString(),
+      })
+      .run()
+    await state(t, cookie, e, 'd1', 'played')
+    expect(rowOf(t, e)?.status).toBe('onair')
+  })
+
+  it('a report does not bring a deleted device back', async () => {
+    const { t, token, cookie, user } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await t.req('/api/app/voice/device?device=d1', { method: 'DELETE', cookie })
+    expect(t.deps.devices.count(user.id)).toBe(0)
+    await state(t, cookie, id, 'd1', 'started')
+    expect(t.deps.devices.count(user.id)).toBe(0)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'playing' })
+  })
+
+  it('failed is final only when no other present device can still play it', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    // d2 never got it (no poll yet) but is present: it can still play it
+    await state(t, cookie, id, 'd1', 'failed')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued' })
+    await state(t, cookie, id, 'd2', 'failed')
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'failed', reason: 'device_failed' })
+  })
+
+  it('a stale tick row does not move a message back (conditional update)', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    const stale = rowOf(t, id) as NonNullable<ReturnType<typeof rowOf>>
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, id, 'd1', 'started')
+    await state(t, cookie, id, 'd1', 'played')
+    expect(patchIf(t.db, stale, { status: 'failed', reason: 'not_started' })).toBe(false)
+    expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
+  })
+
+  it('a stream listener connecting while a device holds the message gets it pushed to the engine at once', async () => {
+    const { t, token, cookie } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const { id } = (await (await say(t, token)).json()) as { id: string }
+    expect(t.engine.push).not.toHaveBeenCalled()
+    t.state.listeners = 1
+    await tick(t)
+    expect(t.engine.push).toHaveBeenCalledTimes(1)
+    expect(rowOf(t, id)?.route).toBe('both')
+    // a started message is left to the device
+    t.state.listeners = 0
+    const b = (await (await say(t, token, 'b')).json()) as { id: string }
+    await poll(t, cookie, 'd1')
+    await state(t, cookie, b.id, 'd1', 'started')
+    t.state.listeners = 1
+    await tick(t)
+    expect(t.engine.push).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('queue edge cases', () => {
+  it('a missing or empty folder is silence', async () => {
+    const { t, user, cookie } = await world()
+    const get = async () => (await (await t.req('/api/app/queue', { cookie })).json()) as Record<string, unknown>
+    setSource(t, user.id, { type: 'playlist', dir: 'Nope', order: 'shuffle' })
+    expect(await get()).toEqual({ type: 'silence' })
+    setSource(t, user.id, { type: 'playlist', dir: '', order: 'shuffle' })
+    expect(await get()).toEqual({ type: 'silence' })
+    setSource(t, user.id, { type: 'playlist', dir: '../etc', order: 'shuffle' })
+    expect(await get()).toEqual({ type: 'silence' })
   })
 })

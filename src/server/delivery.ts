@@ -10,7 +10,7 @@
 // pushed to the engine (route 'device'): onair -> a device reports "started" -> playing -> "played" -> aired; no start within
 // START_TIMEOUT_MS -> offered once more -> failed (not_started); every device gone before the start -> back to waiting (within HOLD_MS).
 import { basename, join } from 'node:path'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { messages, stations } from './db/schema'
 import type { FullDeps } from './deps'
@@ -61,6 +61,27 @@ export function patchMessage(db: Db, id: string, v: Partial<typeof messages.$inf
   const owner = db.select({ userId: messages.userId }).from(messages).where(eq(messages.id, id)).get()
   if (owner) emitLive(owner.userId, 'messages')
 }
+
+// An update that applies only while the row still is in the state that was read (status and pushedAt): the tick works from rows it read before
+// an await, and a device report may have moved the message meanwhile. Returns whether it applied.
+export function patchIf(db: Db, row: MessageRow, v: Partial<typeof messages.$inferInsert>): boolean {
+  const r = db
+    .update(messages)
+    .set(v)
+    .where(
+      and(
+        eq(messages.id, row.id),
+        eq(messages.status, row.status),
+        row.pushedAt === null ? isNull(messages.pushedAt) : eq(messages.pushedAt, row.pushedAt),
+      ),
+    )
+    .run()
+  if (r.changes > 0) emitLive(row.userId, 'messages')
+  return r.changes > 0
+}
+
+// bound of "the device is still busy with an earlier message": its length plus a minute, 5 minutes when the length is unknown
+const busyMs = (m: MessageRow) => ((m.durationSec ?? 300) + 60) * 1000
 
 export class Delivery {
   private busy = false
@@ -151,29 +172,69 @@ export class Delivery {
     return 'skipped'
   }
 
+  // is the device still busy with another message handed over earlier (or playing one)? Then this one is only queued, not lost.
+  private deviceBusy(m: MessageRow, now: number): boolean {
+    const others = this.deps.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.userId, m.userId),
+          ne(messages.id, m.id),
+          inArray(messages.status, ['onair', 'playing']),
+          inArray(messages.route, ['device', 'both']),
+        ),
+      )
+      .all()
+    return others.some((o) =>
+      o.status === 'playing'
+        ? now - (o.startedAt ?? now) < busyMs(o)
+        : o.pushedAt !== null && o.pushedAt < (m.pushedAt ?? now) && now - o.pushedAt < busyMs(o),
+    )
+  }
+
   // a device-routed message (no engine involved): the devices report "started" / "played" (voice.ts), this only watches the time
   private checkDevice(m: MessageRow, now: number) {
-    const { db, devices } = this.deps
+    const { devices } = this.deps
+    const set = (v: Partial<typeof messages.$inferInsert>) => patchIf(this.deps.db, m, v)
     if (m.status === 'playing') {
       // no "played" report: after the clip's length plus a minute it has surely finished
       const started = m.startedAt ?? now
       const limit = ((m.durationSec ?? 120) + 60) * 1000
-      if (now - started > limit) patchMessage(db, m.id, { status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
+      if (now - started > limit) set({ status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
       return
     }
+    const young = now - Date.parse(m.createdAt) < HOLD_MS
     if (devices.present(m.userId).length === 0) {
-      // every device is gone before the start: hold it for the next one while the message is young
-      if (now - Date.parse(m.createdAt) < HOLD_MS) {
-        devices.reset(m.id)
-        patchMessage(db, m.id, { status: 'waiting', route: null, pushedAt: null, attempts: 0 })
-      } else patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
+      // every device is gone before the start: hold it for the next one while the message is young (the route stays: a device that had it
+      // may still report)
+      if (young) {
+        devices.resetOffers(m.id)
+        if (set({ status: 'waiting', pushedAt: null, attempts: 0 })) return
+      } else set({ status: 'failed', reason: 'not_started' })
       return
     }
-    if (now - (m.pushedAt ?? now) < START_TIMEOUT_MS) return
+    // the start timeout runs while the message waits for a free device only
+    const free = devices.freeSince(m.id, this.deviceBusy(m, now), now)
+    if (free === null) return
+    if (now - Math.max(m.pushedAt ?? now, free) < START_TIMEOUT_MS) return
     if (m.attempts < 2) {
-      patchMessage(db, m.id, { pushedAt: now, attempts: m.attempts + 1 })
-      devices.wake(m.userId)
-    } else patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
+      if (set({ pushedAt: now, attempts: m.attempts + 1 })) devices.wake(m.userId)
+    } else if (young && devices.holdOnce(m.id)) {
+      // round 2 got no start: wait for a stream listener or another device while the message is young (no third offer: the devices keep their counts)
+      set({ status: 'waiting', pushedAt: null })
+    } else set({ status: 'failed', reason: 'not_started' })
+  }
+
+  // a stream listener connected while the message sits with devices (not started): it goes to the engine too, the devices keep their copy
+  private async alsoToEngine(m: MessageRow, stationId: string) {
+    const { db, engine, airing } = this.deps
+    const cur = messageById(db, m.id)
+    if (cur?.status !== 'onair' || cur.route !== 'device' || !cur.clipPath) return false
+    if (cur.type === 'audio') await engine.pushTrack(stationId, this.clipFile(cur), cur.id)
+    else await engine.push(stationId, this.clipFile(cur), cur.id)
+    if (cur.type === 'audio') airing.start(stationId, cur.text, (cur.durationSec ?? 0) + 10)
+    return patchIf(db, cur, { route: 'both', pushedAt: this.now(), attempts: cur.attempts + 1 })
   }
 
   // one pass over the open messages (the app runs it every 2 s)
@@ -218,15 +279,19 @@ export class Delivery {
       try {
         if (m.status === 'waiting') {
           if (!m.clipPath) {
-            patchMessage(db, m.id, { status: 'failed', reason: 'push_failed' })
+            patchIf(db, m, { status: 'failed', reason: 'push_failed' })
           } else if (now - Date.parse(m.createdAt) >= HOLD_MS) {
-            patchMessage(db, m.id, { status: 'skipped', reason: 'expired' })
+            patchIf(db, m, { status: 'skipped', reason: 'expired' })
           } else {
             await this.dispatch(m, await sample(stationId), stationId)
           }
           continue
         }
         if (m.route === 'device') {
+          if (m.status === 'onair') {
+            const ls = await sample(stationId)
+            if ((ls.icecast ?? 0) > 0 && !introActive(db, stationId, now) && (await this.alsoToEngine(m, stationId))) continue
+          }
           this.checkDevice(m, now)
           continue
         }

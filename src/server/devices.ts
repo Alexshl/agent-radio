@@ -27,12 +27,24 @@ export interface Device {
   poll: Poll | null
 }
 
+// what one device did with one message
+interface Rec {
+  // how many times it was handed to the device, and the hand-over round (pushedAt) of the last time
+  offers: number
+  round: number | null
+  started: boolean
+  played: boolean
+  failed: boolean
+}
+
 interface MsgTrack {
   at: number
-  // per device: how many times the message was handed to it, and the hand-over round (pushedAt) of the last time
-  offers: Map<string, { count: number; round: number | null }>
-  started: Set<string>
-  failed: Set<string>
+  recs: Map<string, Rec>
+  // since when the message waits for a free device (not behind another message the device plays); null = not measured yet
+  freeSince: number | null
+  wasBusy: boolean
+  // it went back to waiting once because round 2 got no start
+  heldOnce: boolean
 }
 
 export class DeviceHub {
@@ -147,43 +159,109 @@ export class DeviceHub {
     })
   }
 
-  // ---- per-message bookkeeping (device-routed delivery) ----
+  // a report of a known, present device refreshes its sighting; a deleted or long gone device is not brought back by a report
+  refresh(userId: string, deviceId: string) {
+    const d = this.users.get(userId)?.get(deviceId)
+    if (!d || !this.isPresent(d)) return
+    d.lastSeen = this.now()
+    this.markSeen(userId)
+  }
+
+  // ---- per message x device bookkeeping (device-routed and mixed delivery) ----
   private track(id: string): MsgTrack {
     let t = this.msgs.get(id)
     if (!t) {
       const now = this.now()
       for (const [k, v] of this.msgs) if (now - v.at > TRACK_TTL_MS) this.msgs.delete(k)
-      t = { at: now, offers: new Map(), started: new Set(), failed: new Set() }
+      t = { at: now, recs: new Map(), freeSince: null, wasBusy: false, heldOnce: false }
       this.msgs.set(id, t)
     }
     return t
   }
 
-  // may the device get the message in this hand-over round (pushedAt)? At most MAX_DEVICE_OFFERS times, once per round.
+  rec(id: string, deviceId: string): Rec | undefined {
+    return this.msgs.get(id)?.recs.get(deviceId)
+  }
+
+  private recOf(id: string, deviceId: string): Rec {
+    const t = this.track(id)
+    let r = t.recs.get(deviceId)
+    if (!r) {
+      r = { offers: 0, round: null, started: false, played: false, failed: false }
+      t.recs.set(deviceId, r)
+    }
+    return r
+  }
+
+  // may the device get the message in this hand-over round (pushedAt)? Never after it started or played it; at most MAX_DEVICE_OFFERS
+  // times, once per round.
   canOffer(id: string, deviceId: string, round: number | null): boolean {
-    const o = this.msgs.get(id)?.offers.get(deviceId)
-    return !o || (o.count < MAX_DEVICE_OFFERS && o.round !== round)
+    const r = this.rec(id, deviceId)
+    return !r || (!r.started && !r.played && r.offers < MAX_DEVICE_OFFERS && r.round !== round)
   }
 
   markOffered(id: string, deviceId: string, round: number | null) {
+    const r = this.recOf(id, deviceId)
+    r.offers++
+    r.round = round
+  }
+
+  // a device report; started / played are final for that device (idempotent), failed clears a start of the same device
+  report(id: string, deviceId: string, state: 'started' | 'played' | 'failed') {
+    const r = this.recOf(id, deviceId)
+    if (state === 'started') {
+      r.started = true
+      r.failed = false
+    } else if (state === 'played') {
+      r.started = true
+      r.played = true
+      r.failed = false
+    } else if (!r.played) {
+      r.failed = true
+      r.started = false
+    }
+  }
+
+  // somebody started or played it
+  anyStarted(id: string): boolean {
+    for (const r of this.msgs.get(id)?.recs.values() ?? []) if (r.started || r.played) return true
+    return false
+  }
+
+  // was the message handed to the device? Unknown to the hub (the app restarted): assumed yes, the stored route says it went to devices.
+  handedTo(id: string, deviceId: string): boolean {
+    if (!this.msgs.has(id)) return true
+    return (this.rec(id, deviceId)?.offers ?? 0) > 0
+  }
+
+  // the message went back to waiting: devices may get it again from scratch (what they started or played stays)
+  resetOffers(id: string) {
+    const t = this.msgs.get(id)
+    if (!t) return
+    t.freeSince = null
+    t.wasBusy = false
+    for (const r of t.recs.values()) {
+      r.offers = 0
+      r.round = null
+      r.failed = false
+    }
+  }
+
+  // The start timeout runs only while the message waits for a free device: the moment it became free (set at the first call after a busy spell)
+  freeSince(id: string, busy: boolean, now: number): number | null {
     const t = this.track(id)
-    t.offers.set(deviceId, { count: (t.offers.get(deviceId)?.count ?? 0) + 1, round })
+    if (busy) {
+      t.freeSince = null
+      t.wasBusy = true
+    } else if (t.freeSince === null) t.freeSince = t.wasBusy ? now : 0
+    return t.freeSince
   }
 
-  startedBy(id: string): Set<string> {
-    return this.track(id).started
-  }
-
-  failedBy(id: string): Set<string> {
-    return this.track(id).failed
-  }
-
-  offeredTo(id: string): string[] {
-    return [...(this.msgs.get(id)?.offers.keys() ?? [])]
-  }
-
-  // the message went back to waiting: a device may get it again from scratch
-  reset(id: string) {
-    this.msgs.delete(id)
+  // true the first time (round 2 got no start: hold the message once), false after
+  holdOnce(id: string): boolean {
+    const t = this.track(id)
+    if (t.heldOnce) return false
+    t.heldOnce = true
+    return true
   }
 }

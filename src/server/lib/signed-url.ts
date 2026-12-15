@@ -11,9 +11,11 @@ const PURPOSE = 'track-audio'
 const sign = (secret: string, id: string, exp: number) =>
   createHmac('sha256', secret).update(`${PURPOSE}\n${id}\n${exp}`).digest('base64url')
 
-export function signedTrackUrl(config: Config, id: string, now = Date.now()): string {
+// The secret is read once; the returned function signs the URL of a track.
+export function trackUrlSigner(config: Config, now = Date.now()): (id: string) => string {
+  const secret = getAppSecret(config)
   const exp = now + TRACK_URL_TTL_MS
-  return `${config.publicUrl}/api/track/${encodeURIComponent(id)}?e=${exp}&s=${sign(getAppSecret(config), id, exp)}`
+  return (id) => `${config.publicUrl}/api/track/${encodeURIComponent(id)}?e=${exp}&s=${sign(secret, id, exp)}`
 }
 
 // bad: the signature does not match (or is malformed); expired: valid but past its time
