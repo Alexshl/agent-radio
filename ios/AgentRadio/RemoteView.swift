@@ -7,6 +7,10 @@ struct RemoteView: View {
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var reply: VoiceReplyController
     @State private var showLog = false
+    #if VOICE_PROBE
+    @State private var showProbe = false
+    @EnvironmentObject private var probe: VoiceProbeController
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -20,6 +24,9 @@ struct RemoteView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { showLog = true } label: { Label("Журнал", systemImage: "list.bullet.rectangle") }
+                        #if VOICE_PROBE
+                        Button { showProbe = true } label: { Label("Проверка голоса", systemImage: "waveform.badge.mic") }
+                        #endif
                         if store.signedIn {
                             Button(role: .destructive) { store.signOut() } label: {
                                 Label("Вийти", systemImage: "rectangle.portrait.and.arrow.right")
@@ -29,6 +36,9 @@ struct RemoteView: View {
                 }
             }
             .sheet(isPresented: $showLog) { NavigationStack { LogView(log: radio.log) } }
+            #if VOICE_PROBE
+            .sheet(isPresented: $showProbe) { NavigationStack { VoiceProbeView().environmentObject(probe) } }
+            #endif
             .sheet(isPresented: $reply.sheetOpen, onDismiss: { reply.close() }) { VoiceReplySheet().environmentObject(reply) }
         }
         .onAppear { store.start() }

@@ -4,11 +4,19 @@ options:
   deploymentTarget:
     iOS: "17.0"
   developmentLanguage: uk
+# "Probe" = Debug + the VOICE_PROBE flag (personal test screen, see AgentRadio/VoiceProbe*.swift); normal builds never contain it.
+configs:
+  Debug: debug
+  Release: release
+  Probe: debug
 settings:
   base:
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+  configs:
+    Probe:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG VOICE_PROBE"
 targets:
   AgentRadio:
     type: application
@@ -56,3 +64,20 @@ schemes:
     test:
       targets:
         - AgentRadioTests
+  AgentRadioProbe:
+    build:
+      targets:
+        AgentRadio: all
+        AgentRadioTests: [test]
+    run:
+      config: Probe
+    test:
+      config: Probe
+      targets:
+        - AgentRadioTests
+    profile:
+      config: Probe
+    analyze:
+      config: Probe
+    archive:
+      config: Probe

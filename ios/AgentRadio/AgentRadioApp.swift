@@ -5,6 +5,9 @@ struct AgentRadioApp: App {
     @StateObject private var radio: RadioPlayer
     @StateObject private var store: RemoteStore
     @StateObject private var reply: VoiceReplyController
+    #if VOICE_PROBE
+    @StateObject private var probe: VoiceProbeController
+    #endif
 
     init() {
         let player = RadioPlayer()
@@ -20,6 +23,9 @@ struct AgentRadioApp: App {
         }
         vr.resumeRadio = { [weak player] in player?.play() }
         _reply = StateObject(wrappedValue: vr)
+        #if VOICE_PROBE
+        _probe = StateObject(wrappedValue: VoiceProbeController(player: player, api: { [weak store] in store?.currentApi }))
+        #endif
         // player diagnostics to the server, like the web player: every 15 s, what the in-app log gained
         Task { @MainActor [weak player, weak store] in
             while true {
@@ -38,6 +44,9 @@ struct AgentRadioApp: App {
                 .environmentObject(radio)
                 .environmentObject(store)
                 .environmentObject(reply)
+                #if VOICE_PROBE
+                .environmentObject(probe)
+                #endif
         }
     }
 }

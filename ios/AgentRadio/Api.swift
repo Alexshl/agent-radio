@@ -199,3 +199,12 @@ struct Api {
         return try JSONDecoder().decode(ReplayResult.self, from: try await request("POST", "app/history/replay", body: B(id: id)))
     }
 }
+
+#if VOICE_PROBE
+extension Api {
+    /// the stored TTS clip of a history message (404 while none is stored)
+    func historyAudio(id: String) async throws -> Data { try await request("GET", "app/history/\(id)/audio") }
+    /// asks the server to synthesize the clip of a message that has none yet
+    func synthesize(id: String) async throws { _ = try await request("POST", "app/history/\(id)/synthesize") }
+}
+#endif
