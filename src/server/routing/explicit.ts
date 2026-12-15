@@ -101,6 +101,8 @@ const PREPS = new Set(['в', 'во', 'у', 'на', 'до', 'для', 'to', 'in',
 const ABOUT = new Set(['про', 'о', 'об', 'по', 'about', 'on', 'called', 'named', 'з', 'с', 'with'])
 const POLITE = new Set(['будь', 'ласка', 'пожалуйста', 'please', 'ну', 'так', 'okay', 'ok'])
 
+export const ADDRESS_WORDS = new Set([...VERBS, ...SESSION_WORDS])
+
 interface Tok {
   w: string
   start: number
@@ -115,25 +117,37 @@ function tokens(text: string): Tok[] {
 }
 
 const MIN_SCORE = 0.72
+// a fuzzy match with a trigger phrase is trusted from here; below it (or without a trigger) the owner confirms
+export const CONFIDENT_FUZZY = 0.9
+const MIN_FUZZY_LEN = 4
 
-// how well the words match a candidate: the whole label or any of its words
-function score(phrase: string, c: Candidate): number {
+// how well the words match a candidate: the whole label or any of its words (exact after transliteration, or fuzzy for words of 4+ letters)
+function score(phrase: string, c: Candidate): { s: number; exact: boolean } {
   const k = keyOf(phrase)
-  if (k.length < 3) return 0
-  let best = similarity(k, keyOf(c.label))
-  for (const word of c.label.split(/[^\p{L}\p{N}]+/u)) {
+  if (k.length < 3) return { s: 0, exact: false }
+  let best = 0
+  let exact = false
+  const consider = (word: string, weight: number) => {
     const wk = keyOf(word)
-    if (wk.length >= 3) best = Math.max(best, similarity(k, wk))
+    if (wk.length < 3) return
+    if (wk === k) {
+      best = Math.max(best, weight)
+      exact = true
+    } else if (wk.length >= MIN_FUZZY_LEN && k.length >= MIN_FUZZY_LEN) best = Math.max(best, similarity(k, wk) * weight)
   }
-  const hk = c.host ? keyOf(c.host) : ''
-  if (hk.length >= 3) best = Math.max(best, similarity(k, hk) * 0.9)
-  return best
+  consider(c.label, 1)
+  for (const word of c.label.split(/[^\p{L}\p{N}]+/u)) consider(word, 1)
+  if (c.host) consider(c.host, 0.9)
+  return { s: best, exact }
 }
 
 export interface ExplicitResult {
   target: string
+  // the sentence without the address phrase (equals the whole sentence when the match is not confident)
   text: string
   score: number
+  // exact name, or a fuzzy match >= 0.9 after a trigger phrase: only then the address is cut and the confidence is 1
+  confident: boolean
 }
 
 export function parseExplicit(text: string, candidates: Candidate[]): ExplicitResult | null {
@@ -153,7 +167,7 @@ export function parseExplicit(text: string, candidates: Candidate[]): ExplicitRe
     i++
   }
   if (i < toks.length && ABOUT.has((toks[i] as Tok).w) && (triggered || i > start0)) i++
-  let best: { target: string; n: number; score: number; tie: boolean } | null = null
+  let best: { target: string; n: number; score: number; tie: boolean; exact: boolean } | null = null
   for (let n = 3; n >= 1; n--) {
     if (i + n > toks.length) continue
     const group = toks.slice(i, i + n)
@@ -161,19 +175,21 @@ export function parseExplicit(text: string, candidates: Candidate[]): ExplicitRe
     // without a trigger word the address must be followed by a comma / colon / dash
     if (!triggered && !/^[,:;—–-]/.test(after)) continue
     const phrase = group.map((g) => g.w).join('')
-    const scored = candidates.map((c) => ({ id: c.id, s: score(phrase, c) })).sort((a, b) => b.s - a.s)
+    const scored = candidates.map((c) => ({ id: c.id, ...score(phrase, c) })).sort((a, b) => b.s - a.s)
     const top = scored[0]
     if (!top || top.s < MIN_SCORE) continue
     const second = scored[1]
     const tie = !!second && second.s >= top.s - 0.01
     if (!best || top.s > best.score + 0.001 || (top.s >= best.score - 0.001 && n > best.n && !tie))
-      best = { target: top.id, n, score: top.s, tie }
+      best = { target: top.id, n, score: top.s, tie, exact: top.exact }
   }
   if (!best || best.tie) return null
+  const confident = best.exact || (triggered && best.score >= CONFIDENT_FUZZY)
+  if (!confident) return { target: best.target, text, score: best.score, confident: false }
   const last = toks[i + best.n - 1] as Tok
   const rest = text
     .slice(last.end)
     .replace(/^[\s,:;—–.!?-]+/, '')
     .trim()
-  return { target: best.target, text: rest, score: best.score }
+  return { target: best.target, text: rest, score: best.score, confident: true }
 }

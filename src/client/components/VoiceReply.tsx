@@ -140,6 +140,37 @@ export function VoiceReply({
   const fromAnswer = (a: { id: string; status: string; text: string | null; error: string | null }): Phase =>
     a.status === 'draft' ? { k: 'draft', id: a.id, text: a.text ?? '' } : { k: 'failed', id: a.id, error: a.error ?? S.common.error }
 
+  // the answer of a routed reply (upload or retry): sent, a confirmation / pick panel, or an error
+  function applyAnswer(json: RoutedAnswer & { id: string; status: string }) {
+    if (routed && json.status === 'cancelled') {
+      setPhase({ k: 'idle' })
+      return
+    }
+    if (routed && json.status === 'new') {
+      setPhase({ k: 'sent', target: json.target ?? '' })
+      return
+    }
+    if (routed && (json.status === 'confirm' || (json.status === 'draft' && json.alternatives?.length))) {
+      setPhase({
+        k: 'confirm',
+        id: json.id,
+        text: json.text ?? '',
+        target: json.target ?? null,
+        targetKey: json.targetKey ?? null,
+        alternatives: json.alternatives ?? [],
+        listOpen: !json.target,
+      })
+      return
+    }
+    if (routed && json.status === 'draft') {
+      // no sessions to answer: nothing to send to
+      void discard(json.id)
+      setPhase({ k: 'failed', id: null, error: R.noSessions })
+      return
+    }
+    setPhase(fromAnswer({ id: json.id, status: json.status, text: json.text ?? null, error: json.error ?? null }))
+  }
+
   async function upload(blob: Blob, mime: string, my: number) {
     const ctl = new AbortController()
     abort.current = ctl
@@ -159,29 +190,7 @@ export function VoiceReply({
         setPhase({ k: 'failed', id: null, error: errorText(json.error ?? 'error', json.message) })
         return
       }
-      if (routed && json.status === 'new') {
-        setPhase({ k: 'sent', target: json.target ?? '' })
-        return
-      }
-      if (routed && (json.status === 'confirm' || (json.status === 'draft' && json.alternatives?.length))) {
-        setPhase({
-          k: 'confirm',
-          id: json.id,
-          text: json.text ?? '',
-          target: json.target ?? null,
-          targetKey: json.targetKey ?? null,
-          alternatives: json.alternatives ?? [],
-          listOpen: !json.target,
-        })
-        return
-      }
-      if (routed && json.status === 'draft') {
-        // no sessions to answer: nothing to send to
-        void discard(json.id)
-        setPhase({ k: 'failed', id: null, error: R.noSessions })
-        return
-      }
-      setPhase(fromAnswer({ id: json.id, status: json.status, text: json.text ?? null, error: json.error ?? null }))
+      applyAnswer({ ...json, id: json.id, status: json.status })
     } catch {
       if (my === run.current) setPhase({ k: 'failed', id: null, error: S.common.error })
     }
@@ -290,8 +299,8 @@ export function VoiceReply({
     const my = ++run.current
     setPhase({ k: 'transcribing' })
     try {
-      const a = await post<{ id: string; status: string; text: string | null; error: string | null }>(`/app/replies/${id}/retry`)
-      if (my === run.current) setPhase(fromAnswer(a))
+      const a = await post<RoutedAnswer & { id: string; status: string }>(`/app/replies/${id}/retry`)
+      if (my === run.current) applyAnswer(a)
     } catch (e) {
       if (my !== run.current) return
       setPhase({ k: 'failed', id, error: e instanceof ApiError ? errorText(e.code, e.message) : S.common.error })

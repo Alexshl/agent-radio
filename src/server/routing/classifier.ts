@@ -1,6 +1,7 @@
 // LLM classifier: which session does the sentence answer. Only ids of the given candidates are accepted.
 import { z } from 'zod'
 import type { LlmService } from '../learn/llm'
+import { ADDRESS_WORDS, keyOf, similarity } from './explicit'
 import type { Candidate } from './types'
 
 export const classifierSchema = z.object({
@@ -36,6 +37,25 @@ export function classifierPrompt(text: string, candidates: Candidate[], now = Da
   return `Sessions:\n${list}\n\nUser's spoken reply: "${text.replace(/"/g, "'")}"`
 }
 
+const STOP = new Set(['в', 'у', 'до', 'для', 'про', 'to', 'in', 'for', 'about', 'the', 'сессию', 'сесію', 'session'])
+const bare = (s: string) => s.replace(/^[\s,:;—–.!?"'«»-]+|[\s,:;—–.!?"'«»-]+$/g, '')
+
+// The model's text is accepted only when it is the original with a short leading address removed (the removed words are a verb, a
+// "to session" phrase or look like a session name); otherwise the transcript goes as it is.
+export function safeText(original: string, proposed: string, candidates: Candidate[] = []): string {
+  const o = bare(original)
+  const p = bare(proposed)
+  if (!p || o.length <= p.length || !o.toLowerCase().endsWith(p.toLowerCase())) return original
+  const head = o.slice(0, o.length - p.length).match(/[\p{L}\p{N}_-]+/gu) ?? []
+  if (!head.length || head.length > 5) return original
+  const names = candidates
+    .flatMap((c) => [c.label, ...c.label.split(/[^\p{L}\p{N}]+/u), ...(c.host ? [c.host] : [])])
+    .map(keyOf)
+    .filter((k) => k.length >= 3)
+  const addressy = (w: string) => ADDRESS_WORDS.has(w.toLowerCase()) || names.some((n) => similarity(keyOf(w), n) >= 0.6)
+  return head.every((w) => addressy(w) || STOP.has(w.toLowerCase())) && head.some(addressy) ? p : original
+}
+
 export function llmClassifier(llm: Pick<LlmService, 'chatJson'>): Classifier {
   return async (text, candidates) => {
     const res = await llm.chatJson(CLASSIFIER_SYSTEM, classifierPrompt(text, candidates), classifierSchema, {
@@ -47,6 +67,6 @@ export function llmClassifier(llm: Pick<LlmService, 'chatJson'>): Classifier {
     const picked = m ? candidates[Number(m[1]) - 1] : undefined
     // an invented or empty id means "no decision"
     if (!picked) return { target: null, confidence: 0, reason: d.target ? 'the model named an unknown session' : d.reason, text }
-    return { target: picked.id, confidence: d.confidence, reason: d.reason, text: d.text.trim() || text }
+    return { target: picked.id, confidence: d.confidence, reason: d.reason, text: safeText(text, d.text, candidates) }
   }
 }

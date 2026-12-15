@@ -1,5 +1,5 @@
 // Channel adapters: the delivery of an intent to an address. v0.1 has only `claude` (a reply to a Claude Code session).
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { replies } from '../db/schema'
 import { emitReply } from '../replies'
@@ -20,7 +20,7 @@ export interface ChannelAdapter {
   channel: string
   // a line for the classifier prompt about what this channel can take
   describe(): string
-  // false = the reply is not waiting any more
+  // false = the reply is gone (cancelled / expired meanwhile) and is not resurrected
   deliver(ctx: DeliverCtx): boolean
 }
 
@@ -39,7 +39,7 @@ export const claudeAdapter: ChannelAdapter = {
         routeReason: reason,
         error: null,
       })
-      .where(and(eq(replies.id, replyId), eq(replies.userId, userId)))
+      .where(and(eq(replies.id, replyId), eq(replies.userId, userId), inArray(replies.status, ['draft', 'confirm'])))
       .returning()
       .get()
     if (!upd) return false

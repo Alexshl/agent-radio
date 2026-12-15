@@ -1,6 +1,6 @@
 // The thin wrapper around the router core: gathers candidates from the database, routes a transcribed reply, stores the decision and the journal.
 import { createHash } from 'node:crypto'
-import { and, desc, eq, gte, isNotNull } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { messages, replies, routeLog } from '../db/schema'
 import { newId, nowIso } from '../lib/ids'
@@ -56,8 +56,11 @@ export const routingThreshold = (db: Db) => {
   return typeof t === 'number' && t >= 0 && t <= 1 ? t : DEFAULT_THRESHOLD
 }
 
+const WAITING = ['draft', 'confirm']
+
 export interface RoutedReply {
-  status: 'new' | 'confirm' | 'draft'
+  // gone = cancelled or expired while the model was thinking
+  status: 'new' | 'confirm' | 'draft' | 'gone'
   out: RouteOutput
   cands: Candidate[]
 }
@@ -83,10 +86,11 @@ export async function routeReply(
       confidence: out.confidence,
       reason: out.reason,
     })
-    if (!ok) status = 'draft'
+    if (!ok) return { status: 'gone', out, cands }
   } else if (out.target) {
     status = 'confirm'
-    db.update(replies)
+    const upd = db
+      .update(replies)
       .set({
         status,
         text: out.text,
@@ -95,14 +99,19 @@ export async function routeReply(
         routeConfidence: out.confidence,
         routeReason: out.reason,
       })
-      .where(eq(replies.id, p.replyId))
-      .run()
+      .where(and(eq(replies.id, p.replyId), inArray(replies.status, WAITING)))
+      .returning({ id: replies.id })
+      .get()
+    if (!upd) return { status: 'gone', out, cands }
   } else {
     status = 'draft'
-    db.update(replies)
+    const upd = db
+      .update(replies)
       .set({ status, routeMethod: cands.length ? out.method : 'manual', routeConfidence: out.confidence, routeReason: out.reason })
-      .where(eq(replies.id, p.replyId))
-      .run()
+      .where(and(eq(replies.id, p.replyId), inArray(replies.status, WAITING)))
+      .returning({ id: replies.id })
+      .get()
+    if (!upd) return { status: 'gone', out, cands }
   }
   db.insert(routeLog)
     .values({

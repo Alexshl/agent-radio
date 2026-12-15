@@ -42,7 +42,8 @@
 - **Вход:** `{text, source: {client, device?, via: 'voice'|'button'}, candidates: Candidate[]}`; `Candidate = {id, label, host, lastAt, excerpts[], lastIsQuestion}`.
 - **Выход:** `{intent: 'reply'|'command', target: string|null, confidence: 0..1, text, method: 'explicit'|'single'|'llm'|'none', reason}`; `text` — без адресной фразы.
 - **Порядок методов:** explicit → single → llm → confirm (если уверенность ниже порога или адресат не определён) → ручной выбор (нет кандидатов).
-- **Порог:** настройка `routing.threshold`, по умолчанию 0.8. Явное указание и единственный кандидат дают 1.0 / 0.95.
+- **Порог:** настройка `routing.threshold`, по умолчанию 0.8. Явное указание даёт 1.0 только при точном совпадении имени (после транслитерации) или при нечётком ≥ 0.9 после фразы-триггера («ответь …», «в сессию …»); голое нечёткое слово — не выше 0.6 (подтверждение, слово не вырезается). Единственный кандидат — 0.95. Нечёткое сравнение — только для слов от 4 букв. Текст LLM не доставляется: уходит оригинал, а правка принимается лишь как удаление короткой адресной фразы в начале.
+- **Лимит LLM:** при исчерпанном дневном лимите вызовов причина решения — «the daily limit of model calls is reached» (подтверждение или ручной выбор).
 - **`route_log`:** `id, user_id, reply_id, text, candidates (json), target, confidence, method, corrected_to, created_at`. Исправление владельца пишет `corrected_to`.
 
 ## Этап 2. Канал голоса

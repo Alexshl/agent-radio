@@ -153,6 +153,8 @@ export const replies = sqliteTable(
 )
 
 // Journal of routing decisions: data for tuning the threshold and for few-shot examples.
+// Beware: a future rebuild of `replies` inside the migrator transaction will null route_log.reply_id (ON DELETE SET NULL fires on DROP TABLE),
+// because PRAGMA foreign_keys=OFF has no effect inside a transaction.
 export const routeLog = sqliteTable(
   'route_log',
   {

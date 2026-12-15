@@ -14,7 +14,9 @@ type UserRow = typeof users.$inferSelect
 
 // a message that was put on air again from the history (Пульт): hidden from "last messages", not counted into the hourly limit
 export const REPLAY_NOTE = 'replay'
-export const notReplay = or(isNull(messages.note), ne(messages.note, REPLAY_NOTE))
+// spoken confirmations of routed voice replies ("Sent to X"): hidden like a replay and not counted into the hourly limit
+export const ROUTING_NOTE = 'routing'
+export const notReplay = or(isNull(messages.note), and(ne(messages.note, REPLAY_NOTE), ne(messages.note, ROUTING_NOTE)))
 
 const SESSION_WORD: Record<string, string> = {
   uk: 'Сесія',
@@ -54,11 +56,19 @@ export type AirResult = { id: string; status: 'aired' | 'skipped' | 'queued' | '
 
 export async function airMessage(
   deps: FullDeps,
-  p: { user: UserRow; station: StationRow; session: string; host: string | null; text: string; claudeSession?: string | null },
+  p: {
+    user: UserRow
+    station: StationRow
+    session: string
+    host: string | null
+    text: string
+    claudeSession?: string | null
+    note?: string
+  },
 ): Promise<AirResult> {
   const { db, config, tts, delivery, listeners: tracker } = deps
   const { user, station: st, session, host, text, claudeSession } = p
-  checkHourlyLimit(deps, user.id)
+  if (p.note !== ROUTING_NOTE) checkHourlyLimit(deps, user.id)
   const ls = await tracker.observe(st.id)
   if (ls.listeners === null) throw new HttpError(503, 'engine_unavailable', 'Streaming server is not reachable')
   const listeners = ls.listeners
@@ -69,6 +79,7 @@ export async function airMessage(
     host,
     text,
     claudeSession: claudeSession ?? null,
+    note: p.note ?? null,
     type: 'voice',
     createdAt: nowIso(),
   }

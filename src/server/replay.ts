@@ -12,7 +12,7 @@ import type { FullDeps } from './deps'
 import { HttpError, badRequest, notFound } from './lib/http'
 import { newId, nowIso } from './lib/ids'
 import { emitLive } from './live'
-import { REPLAY_NOTE, spokenText } from './say'
+import { REPLAY_NOTE, ROUTING_NOTE, spokenText } from './say'
 import type { StationRow } from './stations'
 
 type UserRow = typeof users.$inferSelect
@@ -30,7 +30,8 @@ export type ReplayResult = { status: 'aired' | 'waiting' | 'skipped'; listeners:
 
 const hasClip = (m: MessageRow) => !!m.clipPath && existsSync(m.clipPath)
 // spoken messages can always be synthesized again; an audio file only exists as its clip
-const replayable = (m: MessageRow) => m.note !== REPLAY_NOTE && (m.type === 'voice' || (m.type === 'audio' && hasClip(m)))
+const replayable = (m: MessageRow) =>
+  m.note !== REPLAY_NOTE && m.note !== ROUTING_NOTE && (m.type === 'voice' || (m.type === 'audio' && hasClip(m)))
 
 export async function replayMessages(
   deps: FullDeps,

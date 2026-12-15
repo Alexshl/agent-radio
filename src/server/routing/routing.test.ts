@@ -1,7 +1,8 @@
+import { existsSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { LlmService } from '../learn/llm'
 import { addUser, login, setup, userWithKey } from '../test-utils'
-import { llmClassifier } from './classifier'
+import { llmClassifier, safeText } from './classifier'
 import { parseExplicit } from './explicit'
 import { route } from './router'
 import type { Candidate } from './types'
@@ -20,6 +21,45 @@ const B = cand('id-b', 'deploy-server', 'pve')
 const C = cand('id-c', 'my-radio')
 const all = [A, B, C]
 
+describe('explicit confidence', () => {
+  const tests = cand('id-t', 'tests')
+  const withTests = [A, B, tests]
+  it.each(['Напиши тести для модуля', 'скажи привіт', 'send the report now', 'write something', 'tell them yes', 'напиши мені'])(
+    'a common verb sentence "%s" is not an address',
+    (text) => {
+      const r = parseExplicit(text, withTests)
+      expect(r?.confident ?? false).toBe(false)
+      if (r) expect(r.text).toBe(text)
+    },
+  )
+  it('a fuzzy bare word is only a weak hint: confirm, nothing cut', async () => {
+    const r = await route({ text: 'тести, зелені', source: { client: 'web', via: 'voice' }, candidates: withTests })
+    expect(r.method).toBe('explicit')
+    expect(r.confidence).toBeLessThanOrEqual(0.6)
+    expect(r.text).toBe('тести, зелені')
+  })
+  it('fuzzy 0.9+ after a trigger phrase is confident; short fuzzy words never are', () => {
+    expect(parseExplicit('ответь deploy-servr да', all)).toMatchObject({ target: 'id-b', confident: true, text: 'да' })
+    expect(parseExplicit('ответь agpartz да', all)?.confident).toBe(false)
+    expect(parseExplicit('ответь rdio да', [cand('r', 'radio')])?.confident ?? false).toBe(false)
+  })
+  it('the weak hint is the fallback when the classifier has no idea', async () => {
+    const r = await route({ text: 'ответь agpartz да', source: { client: 'web', via: 'voice' }, candidates: all }, async () => ({
+      target: null,
+      confidence: 0,
+      reason: 'unclear',
+      text: 'да',
+    }))
+    expect(r).toMatchObject({ target: 'id-a', confidence: 0.6, text: 'ответь agpartz да' })
+  })
+  it('the daily LLM limit is named in the reason', async () => {
+    const r = await route({ text: 'да', source: { client: 'web', via: 'voice' }, candidates: all }, async () => {
+      throw Object.assign(new Error('cap'), { code: 'cap' })
+    })
+    expect(r.reason).toContain('daily limit')
+  })
+})
+
 describe('explicit addressing', () => {
   it.each([
     ['ответь agparts да, согласен', 'id-a', 'да, согласен'],
@@ -28,8 +68,8 @@ describe('explicit addressing', () => {
     ['agparts, запускай тесты', 'id-a', 'запускай тесты'],
     ['в сессию про сервер запускай деплой', 'id-b', 'запускай деплой'],
     ['ответь агпартс что всё ок', 'id-a', 'что всё ок'],
-    ['відповідай в сесію май радіо ні', 'id-c', 'ні'],
-    ['ответь agpartz да', 'id-a', 'да'],
+    ['відповідай в сесію радіо ні', 'id-c', 'ні'],
+    ['скажи agparts привет', 'id-a', 'привет'],
   ])('%s', (text, target, rest) => {
     const r = parseExplicit(text, all)
     expect(r?.target).toBe(target)
@@ -75,6 +115,20 @@ function fakeLlm(data: unknown) {
   const chatJson = vi.fn(async (_s: string, _u: string, schema: { parse: (x: unknown) => unknown }) => ({ data: schema.parse(data) }))
   return { chatJson, configured: () => true } as unknown as LlmService & { chatJson: typeof chatJson }
 }
+
+describe('classifier text guard', () => {
+  it('delivers the original unless only a leading address was removed', () => {
+    expect(safeText('ответь agparts да, делай', 'да, делай', all)).toBe('да, делай')
+    expect(safeText('не делай этого', 'делай этого', all)).toBe('не делай этого')
+    expect(safeText('да, согласен', 'нет, не согласен', all)).toBe('да, согласен')
+    expect(safeText('отвечай deploy да', 'да', all)).toBe('да')
+    expect(safeText('привет', '', all)).toBe('привет')
+  })
+  it('a rewritten text of the model never reaches the reply', async () => {
+    const r = await llmClassifier(fakeLlm({ target: 'c1', confidence: 0.95, reason: 'x', text: 'совсем другой текст' }))('да, делай', all)
+    expect(r.text).toBe('да, делай')
+  })
+})
 
 describe('llm classifier', () => {
   it('maps a valid answer to a candidate id and puts the candidates into the prompt', async () => {
@@ -217,5 +271,88 @@ describe('POST /api/app/replies', () => {
     expect((await t.req(`/api/app/replies/${j.id}/confirm`, { method: 'POST', cookie: other, json: {} })).status).toBe(404)
     expect((await t.req(`/api/app/replies/${j.id}`, { method: 'DELETE', cookie })).status).toBe(200)
     expect(rowOf(t, j.id).status).toBe('cancelled')
+  })
+
+  it('the announcement is hidden from the pult and not limited; a cancelled reply is not resurrected', async () => {
+    const { t, token, cookie } = await ready('да')
+    await say(t, token, 'agparts', SID_A)
+    const j = (await (await upload(t, cookie)).json()) as { id: string }
+    await new Promise((r) => setTimeout(r, 20))
+    const radio = (await (await t.req('/api/app/radio', { cookie })).json()) as {
+      last?: { session: string }[]
+      messages?: { session: string }[]
+    }
+    const list = radio.last ?? radio.messages ?? []
+    expect(list.map((m) => m.session)).not.toContain('routing')
+    const n = t.db.$client.prepare("select count(*) as n from messages where note = 'routing'").get() as { n: number }
+    expect(n.n).toBeLessThanOrEqual(1)
+    expect(j.id).toBeTruthy()
+  })
+
+  it('a reply cancelled while the model thinks is not resurrected', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const llm = {
+      configured: () => true,
+      chatJson: vi.fn(async (_s: string, _u: string, schema: { parse: (x: unknown) => unknown }) => {
+        await gate
+        return { data: schema.parse({ target: 'c1', confidence: 0.99, reason: 'x', text: 'да' }) }
+      }),
+    } as unknown as LlmService
+    const { t, token, cookie } = await ready('да', llm)
+    await say(t, token, 'agparts', SID_A)
+    await say(t, token, 'deploy-server', SID_B)
+    const p = upload(t, cookie)
+    await vi.waitFor(() => expect(llm.chatJson).toHaveBeenCalled())
+    const id = (t.db.$client.prepare('select id from replies').get() as { id: string }).id
+    expect((await t.req(`/api/app/replies/${id}`, { method: 'DELETE', cookie })).status).toBe(200)
+    release()
+    expect(await (await p).json()).toMatchObject({ status: 'cancelled' })
+    expect(rowOf(t, id)).toMatchObject({ status: 'cancelled', claude_session: null })
+  })
+
+  it('retry of a routed reply routes it again (no dead end)', async () => {
+    let n = 0
+    const s = {
+      available: true,
+      transcribe: vi.fn(async () => {
+        if (n++ === 0) throw new Error('boom')
+        return 'да'
+      }),
+    }
+    const t = setup({ stt: s })
+    const { token } = await userWithKey(t, 'a@x.io')
+    const cookie = await login(t, 'a@x.io')
+    await say(t, token, 'agparts', SID_A)
+    const first = (await (await upload(t, cookie)).json()) as { id: string; status: string }
+    expect(first.status).toBe('failed')
+    const res = await t.req(`/api/app/replies/${first.id}/retry`, { method: 'POST', cookie })
+    expect(await res.json()).toMatchObject({ status: 'new', target: 'agparts', method: 'single' })
+    expect(rowOf(t, first.id).claude_session).toBe(SID_A)
+  })
+
+  it('send of an unrouted reply is refused', async () => {
+    const { t, cookie } = await ready('привіт')
+    const j = (await (await upload(t, cookie)).json()) as { id: string }
+    expect((await t.req(`/api/app/replies/${j.id}/send`, { method: 'POST', cookie, json: {} })).status).toBe(409)
+  })
+})
+
+describe('retention of routed replies', () => {
+  it('deletes old routed replies, their audio and journal', async () => {
+    const { t, token, cookie } = await ready('да')
+    await say(t, token, 'agparts', SID_A)
+    const j = (await (await upload(t, cookie)).json()) as { id: string }
+    const old = new Date(Date.now() - t.config.messageRetentionMs - 3600_000).toISOString()
+    t.db.$client.prepare('update replies set created_at = ? where id = ?').run(old, j.id)
+    t.db.$client.prepare('update route_log set created_at = ?').run(old)
+    const file = (t.db.$client.prepare('select audio_path from replies where id = ?').get(j.id) as { audio_path: string }).audio_path
+    const { cleanup } = await import('../retention')
+    cleanup(t.db, t.config)
+    expect(t.db.$client.prepare('select count(*) as n from replies').get()).toEqual({ n: 0 })
+    expect(t.db.$client.prepare('select count(*) as n from route_log').get()).toEqual({ n: 0 })
+    expect(existsSync(file)).toBe(false)
   })
 })

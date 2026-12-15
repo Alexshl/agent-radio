@@ -22,13 +22,13 @@ import { getSetting } from '../lib/settings'
 import { createPlaylist, deletePlaylist, getPlaylist, listPlaylists, playlistBody, updatePlaylist } from '../playlists'
 import { applyLearnMode, closeOpenPlays, learnAvailable, learnView, setSkip } from '../learn/plays'
 import { learnArchive, learnNow, learnSong } from '../learn/view'
-import { emitReply, replyView, transcribeReply } from '../replies'
+import { emitReply, type ReplyRow, replyView, transcribeReply } from '../replies'
 import { llmClassifier } from '../routing/classifier'
 import { announceText } from '../routing/phrases'
 import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
-import { airMessage, notReplay, spokenText } from '../say'
+import { airMessage, notReplay, ROUTING_NOTE, spokenText } from '../say'
 import { skipNext, skipPrevious } from '../skip'
 import { changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
@@ -615,6 +615,47 @@ export function appRoutes(deps: FullDeps) {
     return c.json({ id: row.id, status: row.status, text: row.text, error: row.error })
   })
 
+  // transcribes a routed reply (no message) and routes it; the answer has the routed shape whatever the outcome
+  const transcribeAndRoute = async (user: typeof users.$inferSelect, reply: ReplyRow) => {
+    const row = await transcribeReply(db, deps.stt, reply)
+    if (row.status !== 'draft' || !row.text) return { id: row.id, status: row.status, text: row.text, error: row.error }
+    const res = await routeReply(db, {
+      userId: user.id,
+      replyId: row.id,
+      text: row.text,
+      source: { client: 'web', via: 'button' },
+      classify: deps.llm.configured() ? llmClassifier(deps.llm) : undefined,
+    })
+    // cancelled or expired while the model was thinking: it stays so
+    if (res.status === 'gone') return { id: row.id, status: 'cancelled', text: row.text, error: null }
+    const label = (id: string | null) => res.cands.find((x) => x.id === id)?.label ?? null
+    const alternatives = res.cands.map((x) => ({ key: candidateKey(user.id, x.id), label: x.label, host: x.host }))
+    const target = label(res.out.target)
+    const text = res.status === 'draft' ? row.text : res.out.text
+    if (getSetting(db, 'routing.speak') && target && res.status !== 'draft') {
+      const phrase = announceText(user.lang, res.status === 'new' ? 'sent' : 'confirm', target)
+      void airMessage(deps, {
+        user: { ...user, speakSession: false },
+        station: stationOf(user.id),
+        session: 'routing',
+        host: null,
+        text: phrase,
+        note: ROUTING_NOTE,
+      }).catch(() => {})
+    }
+    return {
+      id: row.id,
+      status: res.status,
+      text,
+      target,
+      targetKey: res.out.target ? candidateKey(user.id, res.out.target) : null,
+      method: res.out.method,
+      confidence: res.out.confidence,
+      reason: res.out.reason,
+      alternatives,
+    }
+  }
+
   // One button "Ответить": the audio has no message; the router picks the session (explicit name, the only session, the LLM) or asks.
   r.post('/replies', async (c) => {
     const user = c.get('user')
@@ -633,39 +674,7 @@ export function appRoutes(deps: FullDeps) {
       .values({ id, userId: user.id, messageId: null, claudeSession: null, audioPath, status: 'transcribing', createdAt: nowIso() })
       .returning()
       .get()
-    const row = await transcribeReply(db, deps.stt, created)
-    if (row.status !== 'draft' || !row.text) return c.json({ id: row.id, status: row.status, text: row.text, error: row.error })
-    const res = await routeReply(db, {
-      userId: user.id,
-      replyId: row.id,
-      text: row.text,
-      source: { client: 'web', via: 'button' },
-      classify: deps.llm.configured() ? llmClassifier(deps.llm) : undefined,
-    })
-    const label = (id: string | null) => res.cands.find((x) => x.id === id)?.label ?? null
-    const alternatives = res.cands.map((x) => ({ key: candidateKey(user.id, x.id), label: x.label, host: x.host }))
-    const target = label(res.out.target)
-    const text = res.status === 'draft' ? row.text : res.out.text
-    if (getSetting(db, 'routing.speak') && target && res.status !== 'draft') {
-      const phrase = announceText(user.lang, res.status === 'new' ? 'sent' : 'confirm', target)
-      void airMessage(deps, {
-        user: { ...user, speakSession: false },
-        station: stationOf(user.id),
-        session: 'routing',
-        host: null,
-        text: phrase,
-      }).catch(() => {})
-    }
-    return c.json({
-      id: row.id,
-      status: res.status,
-      text,
-      target,
-      targetKey: res.out.target ? candidateKey(user.id, res.out.target) : null,
-      method: res.out.method,
-      confidence: res.out.confidence,
-      alternatives,
-    })
+    return c.json(await transcribeAndRoute(user, created))
   })
 
   // the owner confirms the proposed session (no body) or picks another one ({target: key from the list})
@@ -686,6 +695,7 @@ export function appRoutes(deps: FullDeps) {
     const row = ownReply(c.get('user').id, c.req.param('id'))
     if (row.status !== 'failed') throw new HttpError(409, 'not_failed', 'Only a failed reply can be retried')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
+    if (!row.messageId) return c.json(await transcribeAndRoute(c.get('user'), row))
     const next = await transcribeReply(db, deps.stt, row)
     return c.json({ id: next.id, status: next.status, text: next.text, error: next.error })
   })

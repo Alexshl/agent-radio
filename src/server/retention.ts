@@ -1,10 +1,10 @@
 // Hourly cleanup: messages older than 30 days, clip files (voice clips and uploaded audio) older than 7 days, expired sessions / links.
-import { readdirSync, statSync, unlinkSync } from 'node:fs'
+import { readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { and, isNotNull, lt, sql } from 'drizzle-orm'
+import { and, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { Config } from './config'
 import type { Db } from './db/client'
-import { invites, messages, sessions } from './db/schema'
+import { invites, messages, replies, routeLog, sessions } from './db/schema'
 import { cleanupReplies } from './replies'
 
 export interface CleanupResult {
@@ -28,6 +28,14 @@ export function cleanup(db: Db, config: Config, now = Date.now()): CleanupResult
     .run()
 
   cleanupReplies(db, now)
+  // routed replies have no message to cascade from; they and their journal live as long as messages
+  const gone = db
+    .delete(replies)
+    .where(and(isNull(replies.messageId), lt(replies.createdAt, msgCutoff)))
+    .returning({ audioPath: replies.audioPath })
+    .all()
+  for (const g of gone) if (g.audioPath) rmSync(g.audioPath, { force: true })
+  db.delete(routeLog).where(lt(routeLog.createdAt, msgCutoff)).run()
 
   let clips = 0
   const dir = join(config.sharedDir, 'clips')
