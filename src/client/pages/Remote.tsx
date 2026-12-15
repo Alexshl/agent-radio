@@ -210,6 +210,7 @@ function ReplaySection({ r }: { r: Radio }) {
       <div className={`rc-status${status?.warn ? ' warn' : ''}`} role="status" aria-live="polite">
         {send.isPending ? S.remote.replayBusy : (status?.text ?? '')}
       </div>
+      <VoiceReply activeId={replyActive} setActiveId={setReplyActive} />
       <div className="lbl">{S.remote.recent}</div>
       <div className="card" style={{ overflow: 'hidden' }}>
         {none && (

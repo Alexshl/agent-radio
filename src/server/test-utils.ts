@@ -50,6 +50,7 @@ export function setup(
     transport?: Transport
     presetProbe?: PresetProbe
     stt?: Stt
+    llm?: Deps['llm']
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ar-test-'))
@@ -127,6 +128,7 @@ export function setup(
     transport: opts.transport,
     presetProbe: opts.presetProbe,
     stt: opts.stt,
+    llm: opts.llm,
   }
   const full = withDefaults(deps)
   const app = createApp(full)

@@ -16,6 +16,23 @@ interface ReplyView {
   deliveredAt: string | null
 }
 
+interface Alternative {
+  key: string
+  label: string
+  host: string | null
+}
+
+interface RoutedAnswer {
+  id?: string
+  status?: string
+  text?: string | null
+  error?: string | null
+  message?: string
+  target?: string | null
+  targetKey?: string | null
+  alternatives?: Alternative[]
+}
+
 type Phase =
   | { k: 'idle' }
   | { k: 'denied' }
@@ -24,6 +41,16 @@ type Phase =
   | { k: 'draft'; id: string; text: string }
   | { k: 'waiting'; id: string; text: string }
   | { k: 'delivered'; text: string; at: string | null }
+  | { k: 'sent'; target: string }
+  | {
+      k: 'confirm'
+      id: string
+      text: string
+      target: string | null
+      targetKey: string | null
+      alternatives: Alternative[]
+      listOpen: boolean
+    }
   | { k: 'failed'; id: string | null; error: string }
 
 const BARS = 18
@@ -55,15 +82,18 @@ function beep(ctx: AudioContext | null, freq: number) {
 }
 
 // One message's "reply by voice" block. `activeId` is shared by the list: while another message has a recording or a draft, this button is off.
+// Without `messageId` it is the single "Reply" button: the server picks the session (or asks for a confirmation).
 export function VoiceReply({
-  messageId,
+  messageId: forMessage,
   activeId,
   setActiveId,
 }: {
-  messageId: string
+  messageId?: string
   activeId: string | null
   setActiveId: (id: string | null) => void
 }) {
+  const messageId = forMessage ?? 'route'
+  const routed = forMessage === undefined
   const fail = useErrorToast()
   const player = usePlayer()
   const playerRef = useRef(player)
@@ -76,7 +106,7 @@ export function VoiceReply({
   const abort = useRef<AbortController | null>(null)
   const rec = useRef<{ recorder: MediaRecorder; stream: MediaStream; ctx: AudioContext; timers: number[]; cancelled: boolean } | null>(null)
 
-  const busy = phase.k === 'recording' || phase.k === 'transcribing' || phase.k === 'draft' || phase.k === 'failed'
+  const busy = phase.k === 'recording' || phase.k === 'transcribing' || phase.k === 'draft' || phase.k === 'confirm' || phase.k === 'failed'
   useEffect(() => {
     if (busy) setActiveId(messageId)
     else if (activeId === messageId) setActiveId(null)
@@ -117,22 +147,38 @@ export function VoiceReply({
     try {
       const form = new FormData()
       form.append('audio', blob, `reply${replyExt(mime)}`)
-      const res = await fetch(`/api/app/messages/${messageId}/reply`, {
+      const res = await fetch(routed ? '/api/app/replies' : `/api/app/messages/${messageId}/reply`, {
         method: 'POST',
         body: form,
         credentials: 'same-origin',
         signal: ctl.signal,
       })
-      const json = (await res.json().catch(() => ({}))) as {
-        id?: string
-        status?: string
-        text?: string | null
-        error?: string | null
-        message?: string
-      }
+      const json = (await res.json().catch(() => ({}))) as RoutedAnswer
       if (my !== run.current) return
       if (!res.ok || !json.id || !json.status) {
         setPhase({ k: 'failed', id: null, error: errorText(json.error ?? 'error', json.message) })
+        return
+      }
+      if (routed && json.status === 'new') {
+        setPhase({ k: 'sent', target: json.target ?? '' })
+        return
+      }
+      if (routed && (json.status === 'confirm' || (json.status === 'draft' && json.alternatives?.length))) {
+        setPhase({
+          k: 'confirm',
+          id: json.id,
+          text: json.text ?? '',
+          target: json.target ?? null,
+          targetKey: json.targetKey ?? null,
+          alternatives: json.alternatives ?? [],
+          listOpen: !json.target,
+        })
+        return
+      }
+      if (routed && json.status === 'draft') {
+        // no sessions to answer: nothing to send to
+        void discard(json.id)
+        setPhase({ k: 'failed', id: null, error: R.noSessions })
         return
       }
       setPhase(fromAnswer({ id: json.id, status: json.status, text: json.text ?? null, error: json.error ?? null }))
@@ -261,6 +307,23 @@ export function VoiceReply({
     }
   }
 
+  async function confirm(id: string, targetKey?: string) {
+    try {
+      const a = await post<{ target: string }>(`/app/replies/${id}/confirm`, targetKey ? { target: targetKey } : {})
+      setPhase({ k: 'sent', target: a.target })
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  // the "sent" note goes away by itself
+  const sentShown = phase.k === 'sent'
+  useEffect(() => {
+    if (!sentShown) return
+    const t = setTimeout(() => setPhase({ k: 'idle' }), 8000)
+    return () => clearTimeout(t)
+  }, [sentShown])
+
   async function withdraw(id: string) {
     try {
       await del(`/app/replies/${id}`)
@@ -309,7 +372,7 @@ export function VoiceReply({
       <div className="vr">
         <button type="button" className="btn soft vr-btn vr-full" disabled={otherActive} onClick={() => void start()}>
           <Mic size={20} aria-hidden="true" />
-          {R.reply}
+          {routed ? R.replyAny : R.reply}
         </button>
       </div>
     )
@@ -368,6 +431,53 @@ export function VoiceReply({
             {R.cancel}
           </button>
         </div>
+      )}
+
+      {phase.k === 'sent' && (
+        <div className="vr-panel">
+          <span className="vr-badge ok" role="status">
+            {R.sentTo(phase.target)}
+          </span>
+          <button type="button" className="btn ghost vr-btn vr-full" onClick={() => setPhase({ k: 'idle' })}>
+            {R.close}
+          </button>
+        </div>
+      )}
+
+      {phase.k === 'confirm' && (
+        <fieldset className="vr-panel" aria-label={R.confirmAria}>
+          <div className="vr-quote">{phase.text}</div>
+          {phase.target && !phase.listOpen ? (
+            <>
+              <div className="vr-state">{R.confirmQ(phase.target)}</div>
+              <button type="button" className="btn primary vr-btn vr-full" onClick={() => void confirm(phase.id)}>
+                {R.yes}
+              </button>
+              <button type="button" className="btn vr-btn vr-full" onClick={() => setPhase({ ...phase, listOpen: true })}>
+                {R.otherSession}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="vr-state">{R.pickSession}</div>
+              {phase.alternatives.map((a) => (
+                <button key={a.key} type="button" className="btn vr-btn vr-full" onClick={() => void confirm(phase.id, a.key)}>
+                  {a.host ? `${a.label} · ${a.host}` : a.label}
+                </button>
+              ))}
+            </>
+          )}
+          <button
+            type="button"
+            className="btn ghost vr-btn vr-full"
+            onClick={() => {
+              void discard(phase.id)
+              setPhase({ k: 'idle' })
+            }}
+          >
+            {R.cancel}
+          </button>
+        </fieldset>
       )}
 
       {phase.k === 'draft' && (

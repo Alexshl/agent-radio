@@ -58,14 +58,14 @@ export function claimReplies(db: Db, userId: string, session: string): Delivered
     .where(
       inArray(
         messages.id,
-        rows.map((r) => r.messageId),
+        rows.flatMap((r) => (r.messageId ? [r.messageId] : [])),
       ),
     )
     .all()
   const textOf = new Map(msgs.map((m) => [m.id, m.text]))
   return rows
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((r) => ({ id: r.id, text: r.text ?? '', messageText: textOf.get(r.messageId) ?? '', createdAt: r.createdAt }))
+    .map((r) => ({ id: r.id, text: r.text ?? '', messageText: (r.messageId && textOf.get(r.messageId)) || '', createdAt: r.createdAt }))
 }
 
 // Long poll: answers at once when something waits, else wakes when a reply becomes 'new', else [] after `waitSec` (or when the caller leaves).
@@ -99,7 +99,7 @@ export async function waitReplies(db: Db, userId: string, session: string, waitS
 export function cleanupReplies(db: Db, now = Date.now()) {
   db.update(replies)
     .set({ status: 'expired' })
-    .where(and(inArray(replies.status, ['new', 'draft']), lt(replies.createdAt, new Date(now - REPLY_NEW_TTL_MS).toISOString())))
+    .where(and(inArray(replies.status, ['new', 'draft', 'confirm']), lt(replies.createdAt, new Date(now - REPLY_NEW_TTL_MS).toISOString())))
     .run()
   const cutoff = new Date(now - REPLY_AUDIO_TTL_MS).toISOString()
   const old = db

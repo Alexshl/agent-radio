@@ -132,18 +132,47 @@ export const replies = sqliteTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id),
-    messageId: text('message_id')
-      .notNull()
-      .references(() => messages.id, { onDelete: 'cascade' }),
-    claudeSession: text('claude_session').notNull(),
+    // null = a reply dictated without choosing a message (routed by src/server/routing)
+    messageId: text('message_id').references(() => messages.id, { onDelete: 'cascade' }),
+    // null while a routed reply has no addressee yet (draft / confirm)
+    claudeSession: text('claude_session'),
     text: text('text'),
     audioPath: text('audio_path'),
+    // transcribing | draft | confirm (the router proposed an addressee, the owner confirms) | new | delivered | failed | cancelled | expired
     status: text('status').notNull(),
+    // routing: explicit | single | llm | manual; confidence 0..1; the proposed addressee label and the reason
+    routeMethod: text('route_method'),
+    routeConfidence: real('route_confidence'),
+    routeReason: text('route_reason'),
+    routeTarget: text('route_target'),
     error: text('error'),
     createdAt: text('created_at').notNull(),
     deliveredAt: text('delivered_at'),
   },
   (t) => [index('replies_session_status').on(t.claudeSession, t.status)],
+)
+
+// Journal of routing decisions: data for tuning the threshold and for few-shot examples.
+export const routeLog = sqliteTable(
+  'route_log',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    replyId: text('reply_id').references(() => replies.id, { onDelete: 'set null' }),
+    text: text('text').notNull(),
+    // JSON: [{id, label, host}]
+    candidates: text('candidates').notNull(),
+    // the chosen Claude Code session id (null = none chosen)
+    target: text('target'),
+    confidence: real('confidence').notNull().default(0),
+    method: text('method').notNull(),
+    // what the owner chose instead (or confirmed: the same id as target)
+    correctedTo: text('corrected_to'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('route_log_user').on(t.userId, t.createdAt)],
 )
 
 // Browser sessions: only sha256 of the cookie token is stored.

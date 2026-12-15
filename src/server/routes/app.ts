@@ -23,6 +23,9 @@ import { createPlaylist, deletePlaylist, getPlaylist, listPlaylists, playlistBod
 import { applyLearnMode, closeOpenPlays, learnAvailable, learnView, setSkip } from '../learn/plays'
 import { learnArchive, learnNow, learnSong } from '../learn/view'
 import { emitReply, replyView, transcribeReply } from '../replies'
+import { llmClassifier } from '../routing/classifier'
+import { announceText } from '../routing/phrases'
+import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, notReplay, spokenText } from '../say'
@@ -612,6 +615,73 @@ export function appRoutes(deps: FullDeps) {
     return c.json({ id: row.id, status: row.status, text: row.text, error: row.error })
   })
 
+  // One button "Ответить": the audio has no message; the router picks the session (explicit name, the only session, the LLM) or asks.
+  r.post('/replies', async (c) => {
+    const user = c.get('user')
+    if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
+    const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
+    const id = newId()
+    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
+    try {
+      renameSync(up.file, audioPath)
+    } catch {
+      rmSync(up.file, { force: true })
+      throw new HttpError(500, 'store_failed', 'Could not store the audio')
+    }
+    const created = db
+      .insert(replies)
+      .values({ id, userId: user.id, messageId: null, claudeSession: null, audioPath, status: 'transcribing', createdAt: nowIso() })
+      .returning()
+      .get()
+    const row = await transcribeReply(db, deps.stt, created)
+    if (row.status !== 'draft' || !row.text) return c.json({ id: row.id, status: row.status, text: row.text, error: row.error })
+    const res = await routeReply(db, {
+      userId: user.id,
+      replyId: row.id,
+      text: row.text,
+      source: { client: 'web', via: 'button' },
+      classify: deps.llm.configured() ? llmClassifier(deps.llm) : undefined,
+    })
+    const label = (id: string | null) => res.cands.find((x) => x.id === id)?.label ?? null
+    const alternatives = res.cands.map((x) => ({ key: candidateKey(user.id, x.id), label: x.label, host: x.host }))
+    const target = label(res.out.target)
+    const text = res.status === 'draft' ? row.text : res.out.text
+    if (getSetting(db, 'routing.speak') && target && res.status !== 'draft') {
+      const phrase = announceText(user.lang, res.status === 'new' ? 'sent' : 'confirm', target)
+      void airMessage(deps, {
+        user: { ...user, speakSession: false },
+        station: stationOf(user.id),
+        session: 'routing',
+        host: null,
+        text: phrase,
+      }).catch(() => {})
+    }
+    return c.json({
+      id: row.id,
+      status: res.status,
+      text,
+      target,
+      targetKey: res.out.target ? candidateKey(user.id, res.out.target) : null,
+      method: res.out.method,
+      confidence: res.out.confidence,
+      alternatives,
+    })
+  })
+
+  // the owner confirms the proposed session (no body) or picks another one ({target: key from the list})
+  r.post('/replies/:id/confirm', async (c) => {
+    const user = c.get('user')
+    ownReply(user.id, c.req.param('id'))
+    const parsed = z.object({ target: z.string().min(1).max(64).optional() }).safeParse(await c.req.json().catch(() => ({})))
+    if (!parsed.success) throw badRequest('invalid_body', 'Expected {target?}')
+    const res = confirmReply(db, user.id, c.req.param('id'), parsed.data.target)
+    if ('error' in res) {
+      if (res.error === 'unknown_target') throw badRequest('unknown_target', 'No such session')
+      throw new HttpError(409, res.error, 'The reply cannot be confirmed')
+    }
+    return c.json({ id: c.req.param('id'), status: 'new', target: res.label, changed: res.changed })
+  })
+
   r.post('/replies/:id/retry', async (c) => {
     const row = ownReply(c.get('user').id, c.req.param('id'))
     if (row.status !== 'failed') throw new HttpError(409, 'not_failed', 'Only a failed reply can be retried')
@@ -628,7 +698,7 @@ export function appRoutes(deps: FullDeps) {
     const upd = db
       .update(replies)
       .set({ text: parsed.data.text })
-      .where(and(eq(replies.id, row.id), inArray(replies.status, ['draft', 'new'])))
+      .where(and(eq(replies.id, row.id), inArray(replies.status, ['draft', 'new', 'confirm'])))
       .returning()
       .get()
     if (!upd) throw new HttpError(409, 'not_editable', 'The reply is not waiting any more')
@@ -640,7 +710,7 @@ export function appRoutes(deps: FullDeps) {
     const upd = db
       .update(replies)
       .set({ status: 'cancelled' })
-      .where(and(eq(replies.id, row.id), inArray(replies.status, ['draft', 'new', 'failed'])))
+      .where(and(eq(replies.id, row.id), inArray(replies.status, ['draft', 'new', 'confirm', 'failed'])))
       .returning()
       .get()
     if (!upd) throw new HttpError(409, 'not_cancellable', 'The reply is not waiting any more')
@@ -652,6 +722,8 @@ export function appRoutes(deps: FullDeps) {
     const row = ownReply(c.get('user').id, c.req.param('id'))
     const parsed = z.object({ text: z.string().trim().min(1).max(4000).optional() }).safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) throw badRequest('invalid_body', 'Expected {text?}')
+    // a reply routed without a message has no session until it is confirmed (/confirm)
+    if (!row.claudeSession) throw new HttpError(409, 'no_target', 'The reply has no addressee yet')
     const upd = db
       .update(replies)
       .set({ status: 'new', ...(parsed.data.text ? { text: parsed.data.text } : {}) })
@@ -659,7 +731,7 @@ export function appRoutes(deps: FullDeps) {
       .returning()
       .get()
     if (!upd) throw new HttpError(409, 'not_draft', 'Only a draft can be sent')
-    emitReply(upd.userId, upd.claudeSession)
+    emitReply(upd.userId, upd.claudeSession as string)
     return c.json(replyView(upd))
   })
 

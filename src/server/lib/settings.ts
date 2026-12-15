@@ -35,6 +35,9 @@ export const DEFAULTS = {
   'learn.prompt': null as string | null,
   // regenerate the notes of a song each time it is about to be played (lyrics stay cached)
   'learn.alwaysFresh': false,
+  // voice reply routing: the confidence from which a reply goes to the session without a confirmation; say where it went
+  'routing.threshold': 0.8,
+  'routing.speak': true,
   // model calls made today (UTC day) and their tokens
   'learn.usage': { day: '', calls: 0, tokensIn: 0, tokensOut: 0 },
 }
