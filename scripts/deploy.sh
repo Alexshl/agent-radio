@@ -180,7 +180,7 @@ deploy_staging() {
   say "running the acceptance test (log: $log) ..."
   set +e
   ACCEPT_COMPOSE="docker compose -p $PROJECT --env-file $ENV_FILE -f $HERE/compose.yaml" ACCEPT_PROJECT=$PROJECT \
-    "$HERE/scripts/acceptance.sh" "http://$HOSTADDR:$PORT" "$(cat "$STATE/staging-api-key")" 2>&1 | tee "$log"
+    ACCEPT_KEY=$(cat "$STATE/staging-api-key") "$HERE/scripts/acceptance.sh" "http://$HOSTADDR:$PORT" 2>&1 | tee "$log"
   local rc=${PIPESTATUS[0]}
   set -e
   if [ "$rc" -ne 0 ]; then

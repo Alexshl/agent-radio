@@ -206,7 +206,7 @@ Work happens in a git worktree/branch, never straight on the production checkout
    a 5 s stream read (retried for up to 20 s while liquidsoap reconnects), with `--smoke-say` a `say --wait`) and prints how to roll back (`scripts/deploy.sh rollback`).
 4. Production (project `agent-radio`, port 8790) and staging never touch each other's volumes: every command of the script goes through its own compose project and env file.
 
-`scripts/acceptance.sh <base_url> <api_key>` (needs `ACCEPT_COMPOSE`, set by deploy.sh) checks: a listener capture and `say --wait` -> played; an app redeploy during a capture -> no gap in the stream;
+`ACCEPT_KEY=<api_key> scripts/acceptance.sh <base_url>` (needs `ACCEPT_COMPOSE`, set by deploy.sh) checks: a listener capture and `say --wait` -> played; an app redeploy during a capture -> no gap in the stream;
 disconnect -> say within the grace -> `waiting` -> played after the reconnect; liquidsoap restart -> station and mix levels back within 15 s, the next say is played. It is disruptive: staging only.
 
 ## Watchdog

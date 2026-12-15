@@ -134,6 +134,15 @@ describe('LlmService', () => {
     expect(JSON.parse(String((f.mock.calls[1] as unknown as [string, RequestInit])[1].body)).tools).toBeUndefined()
   })
 
+  it('an answer cut by max_tokens (all spent on thinking) is named as such', async () => {
+    const { t, llm } = env(() =>
+      json({ stop_reason: 'max_tokens', content: [{ type: 'thinking', thinking: '' }], usage: { input_tokens: 5, output_tokens: 400 } }),
+    )
+    setSetting(t.db, 'learn.provider', 'anthropic')
+    await t.registry.secrets.put(llmSecretName('anthropic'), 'ak-secret')
+    await expect(llm.chatJson('s', 'u', schema)).rejects.toMatchObject({ code: 'bad_json', message: expect.stringContaining('cut off') })
+  })
+
   it('daily cap: the call is refused and no request is made', async () => {
     const { t, f, llm } = env(() => json({ choices: [{ message: { content: '{"ok":true}' } }] }))
     setSetting(t.db, 'learn.dailyLlmCalls', 2)

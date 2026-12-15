@@ -73,7 +73,8 @@ export function safeText(original: string, proposed: string, candidates: Candida
 export function llmClassifier(llm: Pick<LlmService, 'chatJson'>): Classifier {
   return async (text, candidates) => {
     const res = await llm.chatJson(CLASSIFIER_SYSTEM, classifierPrompt(text, candidates), classifierSchema, {
-      maxTokens: 400,
+      // current models think before they answer and the thinking counts here: 400 was used up before the JSON started
+      maxTokens: 3000,
       timeoutMs: 20_000,
     })
     const d = res.data
