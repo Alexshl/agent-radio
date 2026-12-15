@@ -70,32 +70,15 @@ export function similarity(a: string, b: string): number {
   return 1 - lev(a, b) / Math.max(a.length, b.length)
 }
 
-const VERBS = new Set(
-  [
-    'ответь',
-    'ответить',
-    'отвечай',
-    'отправь',
-    'передай',
-    'скажи',
-    'напиши',
-    'відповідай',
-    'відповісти',
-    'відповідь',
-    'відправ',
-    'надішли',
-    'перешли',
-    'скажи',
-    'напиши',
-    'reply',
-    'respond',
-    'answer',
-    'tell',
-    'say',
-    'send',
-    'write',
-  ].map((s) => s.toLowerCase()),
+// verbs that address an answer: "reply to X ..."
+const REPLY_VERBS = new Set(
+  ['ответь', 'ответить', 'отвечай', 'відповідай', 'відповісти', 'відповідь', 'reply', 'respond', 'answer'].map((w) => w.toLowerCase()),
 )
+// verbs that usually start the content ("tell the server ...", "напиши тесты ..."): only a full label or the project name addresses after them
+const CONTENT_VERBS = new Set(
+  ['отправь', 'передай', 'скажи', 'напиши', 'відправ', 'надішли', 'перешли', 'tell', 'say', 'send', 'write'].map((w) => w.toLowerCase()),
+)
+const VERBS = new Set([...REPLY_VERBS, ...CONTENT_VERBS])
 const SESSION_WORDS = new Set(['сессию', 'сессии', 'сессия', 'сесію', 'сесії', 'сесія', 'session', 'sessions', 'чат', 'chat'])
 const PREPS = new Set(['в', 'во', 'у', 'на', 'до', 'для', 'to', 'in', 'into', 'for', 'at'])
 const ABOUT = new Set(['про', 'о', 'об', 'по', 'about', 'on', 'called', 'named', 'з', 'с', 'with'])
@@ -121,24 +104,126 @@ const MIN_SCORE = 0.72
 export const CONFIDENT_FUZZY = 0.9
 const MIN_FUZZY_LEN = 4
 
-// how well the words match a candidate: the whole label or any of its words (exact after transliteration, or fuzzy for words of 4+ letters)
-function score(phrase: string, c: Candidate): { s: number; exact: boolean } {
-  const k = keyOf(phrase)
-  if (k.length < 3) return { s: 0, exact: false }
-  let best = 0
-  let exact = false
-  const consider = (word: string, weight: number) => {
-    const wk = keyOf(word)
-    if (wk.length < 3) return
-    if (wk === k) {
-      best = Math.max(best, weight)
-      exact = true
-    } else if (wk.length >= MIN_FUZZY_LEN && k.length >= MIN_FUZZY_LEN) best = Math.max(best, similarity(k, wk) * weight)
+// Common nouns and role words: they name a kind of session, not a project, so on their own they never address one confidently.
+const GENERIC = new Set(
+  [
+    'тесты',
+    'тести',
+    'тест',
+    'tests',
+    'test',
+    'сервер',
+    'server',
+    'лаунчер',
+    'launcher',
+    'оркестратор',
+    'orchestrator',
+    'разработка',
+    'розробка',
+    'development',
+    'dev',
+    'план',
+    'plan',
+    'дизайн',
+    'design',
+    'деплой',
+    'deploy',
+    'бэкенд',
+    'бекенд',
+    'backend',
+    'фронтенд',
+    'frontend',
+    'документация',
+    'документація',
+    'docs',
+    'ревью',
+    'review',
+    'агент',
+    'agent',
+    'проект',
+    'project',
+    'сайт',
+    'site',
+    'бот',
+    'bot',
+    'сессия',
+    'session',
+    'главная',
+    'main',
+    'основная',
+    'worker',
+    'hub',
+    'клиент',
+    'client',
+    'приложение',
+    'app',
+    'api',
+    'база',
+    'database',
+    'db',
+    'аудит',
+    'audit',
+    'миграция',
+    'migration',
+  ].map(keyOf),
+)
+
+const wordsOf = (label: string) =>
+  label
+    .split(/[^\p{L}\p{N}]+/u)
+    .map(keyOf)
+    .filter((k) => k.length >= 3)
+
+interface Names {
+  // the full label and its distinctive words: not generic, not shared with another candidate
+  strong: string[]
+  // generic or shared words, the host
+  weak: string[]
+}
+
+function namesOf(c: Candidate, all: Candidate[]): Names {
+  const others = new Set(all.filter((o) => o !== c).flatMap((o) => wordsOf(o.label)))
+  const strong = [keyOf(c.label)]
+  const weak: string[] = []
+  for (const w of wordsOf(c.label)) (GENERIC.has(w) || others.has(w) ? weak : strong).push(w)
+  // a hyphenated name spoken as one token ("my-radio") is the project name when none of its parts is generic or shared
+  for (const tok of c.label.split(/\s+/)) {
+    const parts = tok.split(/[-_]/).map(keyOf).filter(Boolean)
+    if (parts.length > 1 && keyOf(tok).length >= 3 && parts.every((w) => !GENERIC.has(w) && !others.has(w))) strong.push(keyOf(tok))
   }
-  consider(c.label, 1)
-  for (const word of c.label.split(/[^\p{L}\p{N}]+/u)) consider(word, 1)
-  if (c.host) consider(c.host, 0.9)
-  return { s: best, exact }
+  const hk = c.host ? keyOf(c.host) : ''
+  if (hk.length >= 3) weak.push(hk)
+  return { strong: strong.filter((k) => k.length >= 3), weak }
+}
+
+interface Score {
+  // the best similarity to any name
+  s: number
+  // exactly the full label or the distinctive word
+  exact: boolean
+  // similarity to the full label / distinctive words only (4+ letters)
+  strongFuzzy: number
+}
+
+function score(phrase: string, n: Names): Score {
+  const k = keyOf(phrase)
+  if (k.length < 3) return { s: 0, exact: false, strongFuzzy: 0 }
+  let s = 0
+  let exact = false
+  let strongFuzzy = 0
+  const sim = (w: string) => (w.length >= MIN_FUZZY_LEN && k.length >= MIN_FUZZY_LEN ? similarity(k, w) : 0)
+  for (const w of n.strong) {
+    if (w === k) {
+      exact = true
+      s = 1
+    } else {
+      const v = sim(w)
+      strongFuzzy = Math.max(strongFuzzy, v)
+      s = Math.max(s, v)
+    }
+  }
+  for (const w of n.weak) s = Math.max(s, w === k ? 1 : sim(w))
+  return { s, exact, strongFuzzy }
 }
 
 export interface ExplicitResult {
@@ -146,7 +231,8 @@ export interface ExplicitResult {
   // the sentence without the address phrase (equals the whole sentence when the match is not confident)
   text: string
   score: number
-  // exact name, or a fuzzy match >= 0.9 after a trigger phrase: only then the address is cut and the confidence is 1
+  // the full label or the project name (a word of the label that is not generic and not shared), exactly; or fuzzy >= 0.9 after "reply to ..." /
+  // "в сессию ...": only then the address is cut and the confidence is 1. A generic or shared word (тесты, сервер) is a weak hint.
   confident: boolean
 }
 
@@ -156,18 +242,25 @@ export function parseExplicit(text: string, candidates: Candidate[]): ExplicitRe
   let i = 0
   while (i < toks.length && POLITE.has((toks[i] as Tok).w)) i++
   let triggered = false
+  let replyTrigger = false
+  let contentVerb = false
   const start0 = i
   if (i < toks.length && VERBS.has((toks[i] as Tok).w)) {
     triggered = true
+    if (REPLY_VERBS.has((toks[i] as Tok).w)) replyTrigger = true
+    else contentVerb = true
     i++
   }
   if (i < toks.length && PREPS.has((toks[i] as Tok).w)) i++
   if (i < toks.length && SESSION_WORDS.has((toks[i] as Tok).w)) {
     triggered = true
+    replyTrigger = true
+    contentVerb = false
     i++
   }
   if (i < toks.length && ABOUT.has((toks[i] as Tok).w) && (triggered || i > start0)) i++
-  let best: { target: string; n: number; score: number; tie: boolean; exact: boolean } | null = null
+  const names = new Map(candidates.map((c) => [c.id, namesOf(c, candidates)]))
+  let best: { target: string; n: number; score: number; tie: boolean; exact: boolean; strongFuzzy: number } | null = null
   for (let n = 3; n >= 1; n--) {
     if (i + n > toks.length) continue
     const group = toks.slice(i, i + n)
@@ -175,16 +268,16 @@ export function parseExplicit(text: string, candidates: Candidate[]): ExplicitRe
     // without a trigger word the address must be followed by a comma / colon / dash
     if (!triggered && !/^[,:;—–-]/.test(after)) continue
     const phrase = group.map((g) => g.w).join('')
-    const scored = candidates.map((c) => ({ id: c.id, ...score(phrase, c) })).sort((a, b) => b.s - a.s)
+    const scored = candidates.map((c) => ({ id: c.id, ...score(phrase, names.get(c.id) as Names) })).sort((a, b) => b.s - a.s)
     const top = scored[0]
     if (!top || top.s < MIN_SCORE) continue
     const second = scored[1]
     const tie = !!second && second.s >= top.s - 0.01
     if (!best || top.s > best.score + 0.001 || (top.s >= best.score - 0.001 && n > best.n && !tie))
-      best = { target: top.id, n, score: top.s, tie, exact: top.exact }
+      best = { target: top.id, n, score: top.s, tie, exact: top.exact, strongFuzzy: top.strongFuzzy }
   }
   if (!best || best.tie) return null
-  const confident = best.exact || (triggered && best.score >= CONFIDENT_FUZZY)
+  const confident = best.exact || (replyTrigger && !contentVerb && best.strongFuzzy >= CONFIDENT_FUZZY)
   if (!confident) return { target: best.target, text, score: best.score, confident: false }
   const last = toks[i + best.n - 1] as Tok
   const rest = text

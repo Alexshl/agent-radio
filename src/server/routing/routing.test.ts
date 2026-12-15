@@ -21,6 +21,47 @@ const B = cand('id-b', 'deploy-server', 'pve')
 const C = cand('id-c', 'my-radio')
 const all = [A, B, C]
 
+describe('generic words and project names', () => {
+  const L = cand('l', 'abyss лаунчер')
+  const T = cand('t', 'agparts тесты')
+  const R = cand('r', 'my-radio сервер')
+  const trio = [L, T, R]
+  it.each([
+    ['напиши тесты для роутера', 't'],
+    ['скажи сервер упал или нет', 'r'],
+    ['отправь на сервер новую версию', 'r'],
+    ['напиши тести для роутера', 't'],
+    ['send the server a new version', 'r'],
+    ['write launcher notes', 'l'],
+    ['ответь сервер да', 'r'],
+    ['в сессию тесты, да', 't'],
+    ['тесты, да', 't'],
+  ])('a generic word is a weak hint, text unchanged: %s', (text, _t) => {
+    const r = parseExplicit(text, trio)
+    expect(r?.confident ?? false).toBe(false)
+    if (r) expect(r.text).toBe(text)
+  })
+  it.each([
+    ['ответь агпартс да, мержить', 't', 'да, мержить'],
+    ['abyss, жди этап один', 'l', 'жди этап один'],
+    ['напиши abyss что готово', 'l', 'что готово'],
+    ['reply to my-radio yes', 'r', 'yes'],
+    ['відповідай в сесію agparts так', 't', 'так'],
+    ['ответь abyss лаунчер да', 'l', 'да'],
+    ['ответь agparts тесты да', 't', 'да'],
+  ])('the project name or the full label addresses: %s', (text, target, rest) => {
+    expect(parseExplicit(text, trio)).toMatchObject({ target, text: rest, confident: true })
+  })
+  it('a project name shared by two sessions is a tie, not confident', () => {
+    const two = [T, cand('o', 'agparts оркестратор')]
+    expect(parseExplicit('ответь agparts да', two)?.confident ?? false).toBe(false)
+    expect(parseExplicit('ответь agparts тесты да', two)).toMatchObject({ target: 't', confident: true, text: 'да' })
+  })
+  it('after a content verb a fuzzy name is not enough', () => {
+    expect(parseExplicit('напиши agpartss привет', trio)?.confident ?? false).toBe(false)
+  })
+})
+
 describe('explicit confidence', () => {
   const tests = cand('id-t', 'tests')
   const withTests = [A, B, tests]
@@ -66,7 +107,7 @@ describe('explicit addressing', () => {
     ['Відповідай agparts: так, роби', 'id-a', 'так, роби'],
     ['reply to agparts yes please go ahead', 'id-a', 'yes please go ahead'],
     ['agparts, запускай тесты', 'id-a', 'запускай тесты'],
-    ['в сессию про сервер запускай деплой', 'id-b', 'запускай деплой'],
+    ['ответь агпартс да, мержить', 'id-a', 'да, мержить'],
     ['ответь агпартс что всё ок', 'id-a', 'что всё ок'],
     ['відповідай в сесію радіо ні', 'id-c', 'ні'],
     ['скажи agparts привет', 'id-a', 'привет'],
@@ -212,12 +253,12 @@ describe('POST /api/app/replies', () => {
   })
 
   it('explicit name with two sessions: delivered with the name stripped', async () => {
-    const { t, token, cookie } = await ready('ответь server да')
+    const { t, token, cookie } = await ready('ответь agparts да')
     await say(t, token, 'agparts', SID_A)
     await say(t, token, 'deploy-server', SID_B)
     const j = (await (await upload(t, cookie)).json()) as { id: string; status: string; text: string; target: string }
-    expect(j).toMatchObject({ status: 'new', target: 'deploy-server', text: 'да' })
-    expect(rowOf(t, j.id).claude_session).toBe(SID_B)
+    expect(j).toMatchObject({ status: 'new', target: 'agparts', text: 'да' })
+    expect(rowOf(t, j.id).claude_session).toBe(SID_A)
   })
 
   it('low confidence: confirm, then picked another session -> corrected_to', async () => {
