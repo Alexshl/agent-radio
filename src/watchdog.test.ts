@@ -71,6 +71,20 @@ describe('watchdog', () => {
     expect(sent()).toHaveLength(2)
   })
 
+  it('a refused AI key: an alert without a restart, at most every 12 hours', () => {
+    pass(['llm=fail'])
+    const second = pass(['llm=fail'], { now: 1_000_600 })
+    expect(second.out).not.toContain('would run')
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]).toMatch(/PROBLEM: llm failed 2 times in a row\. Last/)
+    pass(['llm=fail'], { now: 1_000_600 + 3600 })
+    expect(sent()).toHaveLength(1)
+    pass(['llm=fail'], { now: 1_000_600 + 43_200 })
+    expect(sent()).toHaveLength(2)
+    expect(pass(['llm=ok'], { now: 1_050_000 }).code).toBe(0)
+    expect(sent()[2]).toMatch(/RECOVERED: llm/)
+  })
+
   it('problems are tracked separately', () => {
     pass(['stream=fail', 'engine=fail'])
     pass(['stream=fail', 'engine=fail'], { now: 1_000_060 })

@@ -13,6 +13,8 @@
 #            /stream/<id>-lo.aac (HTTP 200 and bytes). They use the monitor User-Agent: icecast's listener count (and so "listening: yes"
 #            and the grace window) does not see these connections
 #   tts      app's /internal/tts-test          a real synthesis (at most once per WATCHDOG_TTS_EVERY seconds, default 3600)
+#   llm      app's /internal/llm-check         the AI provider still accepts the saved key (free request, once per WATCHDOG_LLM_EVERY seconds,
+#            default 600); nothing to restart, only an alert, repeated at most every 12 hours
 # Healing: `docker compose -p <project> restart <service>` (front -> front, app -> app, engine -> liquidsoap or app, stream -> liquidsoap, then
 # icecast, then front on repeated failure, tts -> app), at most once per 5 minutes per problem.
 # Alerting: WATCHDOG_ALERT_CMD (a shell command; the text is in $WATCHDOG_MESSAGE and in $1) after the problem is down, a "recovered" message when
@@ -28,7 +30,7 @@
 #   WATCHDOG_STATE_DIR    counters                                                      (default: ~/.local/state/agent-radio-watchdog/<project>)
 #   WATCHDOG_LAG_MAX      "Latency is too high" lines per 2 minutes that count as a failure (default 20)
 #   WATCHDOG_RATE_PCT     minimum stream rate, % of the real-time byte rate (default 85)
-#   WATCHDOG_FAILS, WATCHDOG_TTS_EVERY, WATCHDOG_ALERT_EVERY (1800), WATCHDOG_HEAL_EVERY (300)
+#   WATCHDOG_FAILS, WATCHDOG_TTS_EVERY, WATCHDOG_LLM_EVERY, WATCHDOG_ALERT_EVERY (1800), WATCHDOG_HEAL_EVERY (300)
 # Flags:
 #   --dry-run              run the real checks, but restart nothing and run no alert command (it prints what it would do)
 #   --simulate a=fail,b=ok replace the real checks (names above) by these results, for testing the logic; restarts are printed, alerts are real
@@ -41,6 +43,7 @@ PROJECT=${WATCHDOG_PROJECT:-agent-radio}
 ENV_FILE=${WATCHDOG_ENV_FILE:-$REPO/.env}
 FAILS_NEEDED=${WATCHDOG_FAILS:-2}
 TTS_EVERY=${WATCHDOG_TTS_EVERY:-3600}
+LLM_EVERY=${WATCHDOG_LLM_EVERY:-600}
 ALERT_EVERY=${WATCHDOG_ALERT_EVERY:-1800}
 HEAL_EVERY=${WATCHDOG_HEAL_EVERY:-300}
 STATE=${WATCHDOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-radio-watchdog/$PROJECT}
@@ -149,6 +152,11 @@ check_tts() {
   app_node "const r = await fetch('http://127.0.0.1:' + (process.env.PORT ?? 8790) + '/internal/tts-test', { method: 'POST' }); console.log(await r.text()); process.exit(r.ok ? 0 : 1)" 2>&1
 }
 
+check_llm() {
+  # (404 = an app version without this check)
+  app_node "const r = await fetch('http://127.0.0.1:' + (process.env.PORT ?? 8790) + '/internal/llm-check'); console.log(await r.text()); process.exit(r.ok || r.status === 404 ? 0 : 1)" 2>&1
+}
+
 sim_result() { # <name> -> ok | fail | "" (not simulated)
   local kv
   for kv in ${SIM//,/ }; do
@@ -167,6 +175,7 @@ put() { printf '%s\n' "$3" >"$STATE/$1.$2"; }
 heal() { # <problem> <service...>: restart the service chosen by how many times it was tried already
   local p=$1
   shift
+  [ $# -gt 0 ] || return 0 # nothing to restart for this problem
   local tries
   tries=$(get "$p" heals)
   local svcs=("$@")
@@ -247,6 +256,11 @@ last_tts=$(get tts checked_at)
 if [ -n "$(sim_result tts)" ] || [ $((NOW - last_tts)) -ge "$TTS_EVERY" ]; then
   put tts checked_at "$NOW"
   run_check tts check_tts app || status=1
+fi
+# the key of the AI model: only when the app answers, its own pace
+if [ -n "$(sim_result llm)" ] || { [ $status -eq 0 ] && [ $((NOW - $(get llm checked_at))) -ge "$LLM_EVERY" ]; }; then
+  put llm checked_at "$NOW"
+  ALERT_EVERY=43200 run_check llm check_llm || status=1
 fi
 [ $status -eq 0 ] && log 'all checks passed'
 exit $status

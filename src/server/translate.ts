@@ -10,6 +10,15 @@ export const TRANSLATE_TIMEOUT_MS = 8000
 
 const count = (text: string, re: RegExp) => text.match(re)?.length ?? 0
 
+// frequent Russian words that Ukrainian does not have: they save a model call (and a second of delay) for most short Russian messages
+const RUSSIAN_WORDS = new Set(
+  (
+    'и или что как если нужно нужен нужна только уже есть был была было будет сейчас после теперь можно сделал сделано его еще также ' +
+    'почему когда где надо может нет этот эта это твое проверил проверка исправил'
+  ).split(' '),
+)
+const words = (text: string) => text.toLowerCase().match(/\p{L}+/gu) ?? []
+
 export function needsTranslation(text: string, targetLang: string): NeedsTranslation {
   const letters = count(text, /\p{L}/gu)
   if (letters === 0) return 'no'
@@ -19,7 +28,11 @@ export function needsTranslation(text: string, targetLang: string): NeedsTransla
   if (CYRILLIC_TARGETS.has(targetLang)) {
     if (cyr === 0 && latin === 0) return 'maybe' // another script (CJK, Greek, ...)
     if (latin > cyr) return 'yes'
-    if (targetLang === 'ru') return /[іїєґ]/i.test(text) ? 'yes' : 'no'
+    if (targetLang === 'ru') {
+      if (/[іїєґ]/i.test(text)) return 'yes'
+      // no marker letters of either language ("Все готово, чекаю на тебе"): ask
+      return /[ыэъё]/i.test(text) || words(text).some((w) => RUSSIAN_WORDS.has(w)) ? 'no' : 'maybe'
+    }
     if (/[ыэъё]/i.test(text)) return 'yes'
     return /[іїєґ]/i.test(text) ? 'no' : 'maybe' // Cyrillic with no marker letters: Ukrainian or Russian, ask
   }
@@ -52,7 +65,7 @@ export async function translateForSpeech(deps: FullDeps, text: string, targetLan
       `Detect the language of the message. If it is not ${target}, translate it faithfully into ${target}, short and natural for speech; ` +
       `keep names, code identifiers and numbers; add nothing. If it is already ${target}, return it unchanged. ` +
       `Answer {"lang": "<ISO 639-1 code of the original>", "text": "<${target} text>"}.`
-    const r = await llm.chatJson(system, text, answerSchema, { timeoutMs: TRANSLATE_TIMEOUT_MS, maxTokens: 1024 })
+    const r = await llm.chatJson(system, text, answerSchema, { timeoutMs: TRANSLATE_TIMEOUT_MS })
     const out = r.data.text.trim()
     if (r.data.lang.toLowerCase().slice(0, 2) === targetLang || !out || out === text.trim()) return null
     return out

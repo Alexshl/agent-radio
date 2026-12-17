@@ -27,6 +27,11 @@ describe('needsTranslation', () => {
     ['Die Aufgabe ist erledigt', 'en', 'maybe'],
     ['12345 6789 000', 'ru', 'no'],
     ['Привіт', 'ru', 'no'],
+    // no letters that only one of the languages has
+    ['Все готово, чекаю на тебе', 'ru', 'maybe'],
+    ['Збирання завершено, помилок немає', 'ru', 'yes'],
+    ['Нужно твое решение', 'ru', 'no'],
+    ['Исправил и проверил на стенде', 'ru', 'no'],
     ['Привіт усім колеги', 'ru', 'yes'],
   ])('%s (%s) = %s', (text, lang, want) => {
     expect(needsTranslation(text, lang)).toBe(want)

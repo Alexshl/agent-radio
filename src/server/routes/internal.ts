@@ -3,6 +3,7 @@
 import { rmSync } from 'node:fs'
 import { Hono } from 'hono'
 import type { FullDeps } from '../deps'
+import { LLM_LABEL } from '../learn/llm'
 import { safeEqual } from '../lib/api-keys'
 import { STATION_ID, stationById } from '../stations'
 import { stations } from '../db/schema'
@@ -61,6 +62,16 @@ export function internalRoutes(deps: FullDeps) {
     } catch (e) {
       return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 503)
     }
+  })
+
+  // watchdog: the key of the chosen AI model (translation, reply routing, learn mode); without it these fail silently for the listener
+  r.get('/llm-check', async (c) => {
+    const key = await deps.llm.keyCheck()
+    if (key !== 'refused') return c.json({ ok: true, key })
+    return c.json(
+      { ok: false, error: `${LLM_LABEL[deps.llm.provider()]} refuses the saved key: translation and reply routing do not work` },
+      503,
+    )
   })
 
   return r

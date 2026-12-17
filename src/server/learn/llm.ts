@@ -172,6 +172,20 @@ export class LlmService {
     }
   }
 
+  // Is the stored key still accepted? Asks for the model list, which costs nothing. Only a clear 401 counts as refused: an unreachable
+  // provider is not a reason to tell the owner to change the key.
+  async keyCheck(p: LlmProvider = this.provider()): Promise<'ok' | 'refused' | 'unknown' | 'none'> {
+    if (p === 'local' || !this.configured(p)) return 'none'
+    try {
+      const url = p === 'anthropic' ? `${BASE.anthropic}/v1/models?limit=1` : `${this.baseUrl(p)}/models`
+      const res = await this.fetchImpl(url, { headers: await this.headers(p), signal: AbortSignal.timeout(10_000) })
+      await res.body?.cancel()
+      return res.ok ? 'ok' : res.status === 401 ? 'refused' : 'unknown'
+    } catch {
+      return 'unknown'
+    }
+  }
+
   // One call: the answer is a JSON object checked by `schema`.
   async chatJson<S extends z.ZodType>(system: string, user: string, schema: S, opts: ChatOpts = {}): Promise<ChatResult<z.output<S>>> {
     const p = this.provider()
@@ -239,7 +253,10 @@ export class LlmService {
     }
     if (!res.ok) {
       // the body of an error answer is not echoed: it could carry request details
-      throw new LlmError('http', `The model answered ${res.status}`)
+      throw new LlmError(
+        'http',
+        res.status === 401 ? 'The model provider refused the key (401): save a new key in the admin' : `The model answered ${res.status}`,
+      )
     }
     try {
       return await res.json()

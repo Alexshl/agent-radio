@@ -284,7 +284,7 @@ export function adminRoutes(deps: FullDeps) {
   r.post('/llm/test', async (c) => {
     const started = Date.now()
     try {
-      const r = await llm.chatJson('You are a test.', 'Reply with {"ok": true}.', z.object({ ok: z.boolean() }), { maxTokens: 50 })
+      const r = await llm.chatJson('You are a test.', 'Reply with {"ok": true}.', z.object({ ok: z.boolean() }))
       return c.json({ ok: true, ms: Date.now() - started, model: r.model, provider: r.provider })
     } catch (e) {
       const error = e instanceof LlmError ? e.message : 'failed'

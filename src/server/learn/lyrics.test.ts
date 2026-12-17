@@ -1,10 +1,12 @@
 // Learn mode, P2: LRC, LRCLIB, the model client, the preparation of notes and the admin routes (no network: fetch is a mock).
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { songLyrics, songNotes } from '../db/schema'
 import { setSetting } from '../lib/settings'
+import { internalRoutes } from '../routes/internal'
 import { addUser, login, setup } from '../test-utils'
 import { LlmError, LlmService, extractJson, llmSecretName } from './llm'
 import { parseLrc } from './lrc'
@@ -141,6 +143,25 @@ describe('LlmService', () => {
     setSetting(t.db, 'learn.provider', 'anthropic')
     await t.registry.secrets.put(llmSecretName('anthropic'), 'ak-secret')
     await expect(llm.chatJson('s', 'u', schema)).rejects.toMatchObject({ code: 'bad_json', message: expect.stringContaining('cut off') })
+  })
+
+  it.each([
+    [200, 'ok', 200],
+    [401, 'refused', 503],
+    [500, 'unknown', 200],
+    [403, 'unknown', 200],
+  ])('key check: the provider answers %i -> %s, the watchdog endpoint %i', async (status, want, http) => {
+    const { t, llm } = env(() => new Response('{}', { status }))
+    expect(await llm.keyCheck()).toBe('none') // the local server has no key
+    setSetting(t.db, 'learn.provider', 'anthropic')
+    expect(await llm.keyCheck()).toBe('none')
+    await t.registry.secrets.put(llmSecretName('anthropic'), 'ak-secret')
+    expect(await llm.keyCheck()).toBe(want)
+    const app = new Hono().route('/internal', internalRoutes({ ...t.deps, llm }))
+    const r = await app.request('/internal/llm-check')
+    expect(r.status).toBe(http)
+    expect(await r.text()).not.toContain('ak-secret')
+    if (status === 401) await expect(llm.chatJson('s', 'u', schema)).rejects.toThrow('refused the key')
   })
 
   it('daily cap: the call is refused and no request is made', async () => {
