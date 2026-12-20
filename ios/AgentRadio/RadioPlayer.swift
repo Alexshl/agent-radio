@@ -354,7 +354,7 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     // MARK: - Lock screen and Control Center
 
-    /// set by the voice-probe two-channel mode, which handles the headset buttons itself
+    /// set while the two-channel mode is active, it handles the headset buttons itself
     static var remoteSuppressed = false
 
     private func registerRemoteCommands() {
@@ -375,7 +375,7 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     private func updateNowPlaying() {
         let center = MPNowPlayingInfoCenter.default()
-        // the voice-probe two-channel mode owns Now Playing then
+        // the two-channel mode owns Now Playing then
         if Self.remoteSuppressed { return }
         guard wantsPlaying else {
             center.nowPlayingInfo = nil

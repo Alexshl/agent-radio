@@ -1,4 +1,3 @@
-#if VOICE_PROBE
 import XCTest
 @testable import AgentRadio
 
@@ -134,9 +133,18 @@ final class TwoChannelTests: XCTestCase {
 
     func testDeviceIdIsStable() {
         let d = UserDefaults(suiteName: "two-channel-test-\(UUID().uuidString)")!
-        let a = ProbeDevice.id(d)
+        let a = PlayerDevice.id(d)
         XCTAssertNotNil(UUID(uuidString: a))
-        XCTAssertEqual(ProbeDevice.id(d), a)
+        XCTAssertEqual(PlayerDevice.id(d), a)
+    }
+
+    func testPlaybackModeDefaultAndPersistence() {
+        let d = UserDefaults(suiteName: "two-channel-test-\(UUID().uuidString)")!
+        XCTAssertEqual(PlaybackMode.load(d), .stream)
+        PlaybackMode.twoChannels.save(d)
+        XCTAssertEqual(d.string(forKey: "playback-mode"), "twoChannels")
+        XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
+        d.set("garbage", forKey: "playback-mode")
+        XCTAssertEqual(PlaybackMode.load(d), .stream)
     }
 }
-#endif

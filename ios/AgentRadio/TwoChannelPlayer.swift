@@ -1,0 +1,259 @@
+import AVFoundation
+import Combine
+import MediaPlayer
+
+/// "Режим відтворення": the mixed /stream or two channels (music straight from /queue + voice from /voice/next)
+enum PlaybackMode: String, CaseIterable {
+    case stream
+    case twoChannels
+
+    static let key = "playback-mode"
+
+    static func load(_ defaults: UserDefaults = .standard) -> PlaybackMode {
+        defaults.string(forKey: key).flatMap(PlaybackMode.init(rawValue:)) ?? .stream
+    }
+
+    func save(_ defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.key) }
+}
+
+/// Two-channel playback: the music plays straight on the device (GET /queue), the voice comes from the /voice/next long poll
+/// and is played over it with a duck. The mixed /stream is not opened. Log lines are prefixed "2ch:" and go to player.log.
+@MainActor
+final class TwoChannelPlayer: ObservableObject {
+    @Published private(set) var isActive = false
+    @Published private(set) var speaking = false
+    @Published private(set) var note: String?
+    /// switching while playing stops one player and starts the other
+    @Published var mode: PlaybackMode {
+        didSet {
+            guard mode != oldValue else { return }
+            mode.save(defaults)
+            log("mode \(mode.rawValue)")
+            switch mode {
+            case .twoChannels: if radio.wantsPlaying { radio.stop(); start() }
+            case .stream: if isActive { stop(); radio.play() }
+            }
+        }
+    }
+
+    private static let duckVolume: Float = 0.25
+
+    private let radio: RadioPlayer
+    private let api: () -> Api?
+    private let defaults: UserDefaults
+    private var musicChannel: MusicChannel?
+    private var voiceChannel: VoiceChannel?
+    private var voicePlayback: ClipVoicePlayback?
+    private var otherAudioTask: Task<Void, Never>?
+    private var silent: AVAudioPlayer?
+    private var cancellables = Set<AnyCancellable>()
+    private var observers: [NSObjectProtocol] = []
+
+    init(radio: RadioPlayer, api: @escaping () -> Api?, defaults: UserDefaults = .standard) {
+        self.radio = radio
+        self.api = api
+        self.defaults = defaults
+        self.mode = PlaybackMode.load(defaults)
+        registerRemoteCommands()
+        registerInterruption()
+        // two-channel mode owns the audio: a stray start of the mixed stream is undone
+        radio.$wantsPlaying.sink { [weak self] wants in
+            guard let self, wants, self.isActive else { return }
+            self.log("WARNING: radio started in two-channel mode, stopping it")
+            Task { @MainActor in self.radio.stop(); self.configureSession(duck: false) }
+        }.store(in: &cancellables)
+    }
+
+    func log(_ message: String) { radio.log.add("2ch: \(message)") }
+
+    func toggle() { isActive ? stop() : start() }
+
+    func start() {
+        guard !isActive else { return }
+        guard api() != nil else { log("not signed in"); return }
+        if radio.wantsPlaying { log("radio was playing, stopping it"); radio.stop() }
+        isActive = true
+        RadioPlayer.remoteSuppressed = true
+        // as verified: a mixable session and the silent loop first, the exclusive session once the music runs
+        configureSession(duck: false)
+        startSilentLoop()
+        let remote = MPRemoteCommandCenter.shared()
+        remote.nextTrackCommand.isEnabled = false
+        remote.previousTrackCommand.isEnabled = false
+        let transport: () -> VoiceTransport? = { [weak self] in self?.api() }
+        let logLine: (String) -> Void = { [weak self] in self?.log($0) }
+
+        let music = MusicChannel(transport: transport, log: logLine)
+        music.onKind = { has in
+            remote.nextTrackCommand.isEnabled = has
+            remote.previousTrackCommand.isEnabled = has
+        }
+        music.onNote = { [weak self] in self?.note = $0 }
+        musicChannel = music
+
+        let playback = ClipVoicePlayback(transport: transport, log: logLine)
+        playback.willSpeak = { [weak self] in
+            guard let self else { return }
+            self.speaking = true
+            self.configureSession(duck: true)
+            self.musicChannel?.setVolume(Self.duckVolume)
+            self.log("music ducked to \(Self.duckVolume)")
+        }
+        playback.didSpeak = { [weak self] in
+            guard let self else { return }
+            self.speaking = false
+            self.endDuck()
+        }
+        voicePlayback = playback
+
+        let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)
+        voiceChannel = voice
+        music.start()
+        voice.start()
+        configureSession(duck: false)
+        // pause our music while another app plays its own (Reels): the system hints that secondary audio should be silent
+        otherAudioTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let m = self.musicChannel else { return }
+                let other = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+                if other != m.yielded {
+                    self.log("other app audio \(other ? "started" : "stopped")")
+                    m.yieldToOtherAudio(other)
+                    if !self.speaking { self.configureSession(duck: false) }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    func stop() {
+        guard isActive else { return }
+        isActive = false
+        otherAudioTask?.cancel()
+        otherAudioTask = nil
+        voiceChannel?.stop()
+        voiceChannel = nil
+        voicePlayback = nil
+        musicChannel?.stop()
+        musicChannel = nil
+        speaking = false
+        note = nil
+        silent?.stop()
+        silent = nil
+        RadioPlayer.remoteSuppressed = false
+        let remote = MPRemoteCommandCenter.shared()
+        remote.nextTrackCommand.isEnabled = false
+        remote.previousTrackCommand.isEnabled = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false)", error) }
+        log("stopped")
+    }
+
+    /// the station's source or music switch changed
+    func sourceChanged() { musicChannel?.sourceChanged() }
+
+    func observeSource(_ changes: AnyPublisher<String?, Never>) {
+        changes.removeDuplicates().dropFirst().sink { [weak self] _ in self?.sourceChanged() }.store(in: &cancellables)
+    }
+
+    // MARK: - Session
+
+    private func logSession(_ what: String, _ error: Error) {
+        let e = error as NSError
+        log("\(what) error code=\(e.code) domain=\(e.domain) \(e.localizedDescription)")
+    }
+
+    private func configureSession(duck: Bool) {
+        let s = AVAudioSession.sharedInstance()
+        do {
+            // our own music playing: be the main (non-mixable) audio so the headset buttons and Now Playing come to us
+            if let m = musicChannel, !m.yielded {
+                try s.setCategory(.playback, mode: .default, options: [])
+                try s.setActive(true)
+                log("session .playback exclusive (own music) active")
+                return
+            }
+            try s.setCategory(.playback, mode: .default, options: duck ? [.mixWithOthers, .duckOthers] : [.mixWithOthers])
+            try s.setActive(true)
+            log("session .playback \(duck ? "mixWithOthers+duckOthers" : "mixWithOthers") active")
+        } catch { logSession("session config", error) }
+    }
+
+    /// gives the music (ours or other apps') its volume back after a phrase
+    private func endDuck() {
+        if let music = musicChannel, music.isPlaying {
+            // our own music: duck by volume, keep the session active so it keeps playing
+            music.setVolume(1)
+            log("music volume back to 1")
+            if isActive { configureSession(duck: false) }
+            return
+        }
+        musicChannel?.setVolume(1)
+        // give the other audio its volume back
+        silent?.pause()
+        do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false) after speech", error) }
+        if isActive { configureSession(duck: false); silent?.play() }
+    }
+
+    /// keeps the app alive in the background so it can poll; plays zeros, so nothing is audible
+    private func startSilentLoop() {
+        let rate = 8000, frames = rate
+        var wav = Data()
+        func u32(_ v: Int) { var x = UInt32(v).littleEndian; wav.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: Int) { var x = UInt16(v).littleEndian; wav.append(Data(bytes: &x, count: 2)) }
+        wav.append("RIFF".data(using: .ascii)!); u32(36 + frames * 2); wav.append("WAVEfmt ".data(using: .ascii)!)
+        u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+        wav.append("data".data(using: .ascii)!); u32(frames * 2); wav.append(Data(count: frames * 2))
+        do {
+            let p = try AVAudioPlayer(data: wav)
+            p.numberOfLoops = -1
+            p.volume = 1
+            p.play()
+            silent = p
+            log("silent loop keeps the app alive in the background")
+        } catch { logSession("silent loop", error) }
+    }
+
+    private func registerInterruption() {
+        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            Task { @MainActor in self?.interruption(n) }
+        })
+    }
+
+    private func interruption(_ n: Notification) {
+        guard isActive else { return }
+        let t = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 99
+        let reason = (n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
+        log("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason)")
+        if t == 1, let m = musicChannel {
+            // another app took the audio (Reels): our music yields, voice goes on over it as a mixable session
+            m.yieldToOtherAudio(true)
+            configureSession(duck: false)
+        }
+        if t == 0 { configureSession(duck: speaking); silent?.play() }
+    }
+
+    // MARK: - Remote commands
+
+    private func registerRemoteCommands() {
+        let c = MPRemoteCommandCenter.shared()
+        let list: [(String, MPRemoteCommand)] = [("play", c.playCommand), ("pause", c.pauseCommand), ("togglePlayPause", c.togglePlayPauseCommand), ("nextTrack", c.nextTrackCommand), ("previousTrack", c.previousTrackCommand)]
+        for (name, command) in list {
+            command.addTarget { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.isActive, let m = self.musicChannel else { return }
+                    self.log("remote command \(name)")
+                    switch name {
+                    case "play": m.setUserPaused(false)
+                    // the system may keep sending pause for the headset press; pause while paused means resume
+                    case "pause", "togglePlayPause": m.setUserPaused(!m.userPaused)
+                    case "nextTrack": m.next()
+                    default: m.previous()
+                    }
+                }
+                return .success
+            }
+        }
+    }
+}

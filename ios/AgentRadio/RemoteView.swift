@@ -6,6 +6,7 @@ struct RemoteView: View {
     @EnvironmentObject private var store: RemoteStore
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var reply: VoiceReplyController
+    @EnvironmentObject private var twoChannel: TwoChannelPlayer
     @State private var showLog = false
     #if VOICE_PROBE
     @State private var showProbe = false
@@ -28,7 +29,7 @@ struct RemoteView: View {
                         Button { showProbe = true } label: { Label("Проверка голоса", systemImage: "waveform.badge.mic") }
                         #endif
                         if store.signedIn {
-                            Button(role: .destructive) { store.signOut() } label: {
+                            Button(role: .destructive) { twoChannel.stop(); store.signOut() } label: {
                                 Label("Вийти", systemImage: "rectangle.portrait.and.arrow.right")
                             }
                         }
@@ -141,6 +142,7 @@ private struct StatusPill: View {
 private struct LiveState: View {
     @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
+    @EnvironmentObject private var twoChannel: TwoChannelPlayer
     @State private var waitingSince: Date?
 
     var body: some View {
@@ -158,6 +160,8 @@ private struct LiveState: View {
     }
 
     private func state(at now: Date) -> (String, Color) {
+        // no /stream is open in two-channel mode, so there is no stream state to show
+        if twoChannel.isActive { return ("● Два канали", .green) }
         if !radio.wantsPlaying { return ("Не слухаєте", .secondary) }
         if store.live?.up == false { return ("● Ефір недоступний", .red) }
         if radio.isPlaying { return ("● Наживо", .green) }
@@ -171,32 +175,36 @@ private struct LiveState: View {
 private struct NowSection: View {
     @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
+    @EnvironmentObject private var twoChannel: TwoChannelPlayer
+
+    private var twoChannels: Bool { twoChannel.mode == .twoChannels }
+    private var playing: Bool { twoChannels ? twoChannel.isActive : radio.wantsPlaying }
 
     var body: some View {
         Section {
             HStack(spacing: 16) {
-                Button { radio.toggle(); Task { await store.refresh() } } label: {
+                Button { if twoChannels { twoChannel.toggle() } else { radio.toggle() }; Task { await store.refresh() } } label: {
                     ZStack {
                         Circle().fill(Color.accentColor)
-                        if radio.wantsPlaying && !radio.isPlaying {
+                        if !twoChannels && radio.wantsPlaying && !radio.isPlaying {
                             ProgressView().tint(.white)
                         } else {
-                            Image(systemName: radio.wantsPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: playing ? "pause.fill" : "play.fill")
                                 .font(.system(size: 26, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .offset(x: radio.wantsPlaying ? 0 : 2)
+                                .offset(x: playing ? 0 : 2)
                         }
                     }
                     .frame(width: 64, height: 64)
                 }
                 .buttonStyle(.plain)
-                .disabled(radio.streamURL == nil)
-                .accessibilityLabel(Text(verbatim: radio.wantsPlaying ? "Стоп" : "Грати"))
+                .disabled(!twoChannels && radio.streamURL == nil)
+                .accessibilityLabel(Text(verbatim: playing ? "Стоп" : "Грати"))
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: sourceName)
                         .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                    Text(verbatim: store.live?.title ?? radio.trackTitle ?? "—")
+                    Text(verbatim: (twoChannel.isActive ? twoChannel.note : nil) ?? store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
                     LiveState()
                 }
@@ -222,6 +230,7 @@ private struct NowSection: View {
 private struct LevelsSection: View {
     @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
+    @EnvironmentObject private var twoChannel: TwoChannelPlayer
     @State private var music: Double = 0
     @State private var voice: Double = 0
     @State private var loadedFor: String?
@@ -236,7 +245,8 @@ private struct LevelsSection: View {
                 Text(verbatim: "Оберіть, що грати, у розділі «Під голосом»")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if store.radio?.station.listenLoUrl != nil {
+            // the quality applies to /stream only
+            if store.radio?.station.listenLoUrl != nil, twoChannel.mode == .stream {
                 Picker(selection: $radio.quality) {
                     Text(verbatim: radio.quality == .auto ? (radio.playingLight ? "Авто · 64k" : "Авто · 192k") : "Авто").tag(RadioPlayer.Quality.auto)
                     Text(verbatim: "192k").tag(RadioPlayer.Quality.high)
@@ -244,6 +254,12 @@ private struct LevelsSection: View {
                 } label: {
                     Label { Text(verbatim: "Якість потоку") } icon: { Image(systemName: "antenna.radiowaves.left.and.right") }
                 }
+            }
+            Picker(selection: $twoChannel.mode) {
+                Text(verbatim: "Звичайний потік").tag(PlaybackMode.stream)
+                Text(verbatim: "Два канали").tag(PlaybackMode.twoChannels)
+            } label: {
+                Label { Text(verbatim: "Режим відтворення") } icon: { Image(systemName: "waveform") }
             }
             if let on = store.radio?.settings?.waitVoiceReply {
                 VStack(alignment: .leading, spacing: 2) {

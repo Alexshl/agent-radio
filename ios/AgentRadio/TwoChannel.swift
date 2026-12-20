@@ -1,4 +1,3 @@
-#if VOICE_PROBE
 import AVFoundation
 import Combine
 import MediaPlayer
@@ -70,8 +69,8 @@ protocol VoiceTransport {
     func voiceAudio(path: String) async throws -> Data
 }
 
-enum ProbeDevice {
-    /// random UUID, created once and kept in UserDefaults
+enum PlayerDevice {
+    /// random UUID, created once and kept in UserDefaults (the key keeps the id of the earlier test build)
     static func id(_ defaults: UserDefaults = .standard) -> String {
         let key = "voiceProbeDeviceId"
         if let v = defaults.string(forKey: key), !v.isEmpty { return v }
@@ -233,7 +232,7 @@ final class MusicChannel {
             guard let url = URL(string: u) else { log("music: relay url is invalid"); return }
             tracks = []
             onKind?(false)
-            onNote?("Музыка напрямую: \(url.host ?? "станция")")
+            onNote?("Музика напряму: \(url.host ?? "станція")")
             play(url: url, title: url.host ?? "agent-radio", artist: nil, duration: nil)
         case let .tracks(sh, list):
             guard !list.isEmpty else { applySilence(); return }
@@ -255,7 +254,7 @@ final class MusicChannel {
         player = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         onKind?(false)
-        onNote?("Музыка выключена (тишина)")
+        onNote?("Музику вимкнено (тиша)")
     }
 
     // MARK: Tracks
@@ -555,7 +554,7 @@ final class VoiceChannel {
 
 /// server clip (fetched with the session auth) through AVAudioPlayer, AVSpeechSynthesizer when there is none
 @MainActor
-final class ProbeVoicePlayback: NSObject, VoicePlayback {
+final class ClipVoicePlayback: NSObject, VoicePlayback {
     private let transport: () -> VoiceTransport?
     private let log: (String) -> Void
     /// the music is ducked here and the session set up
@@ -625,7 +624,7 @@ final class ProbeVoicePlayback: NSObject, VoicePlayback {
     }
 }
 
-extension ProbeVoicePlayback: AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+extension ClipVoicePlayback: AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in self.resume(flag) }
     }
@@ -642,4 +641,3 @@ extension ProbeVoicePlayback: AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate
         Task { @MainActor in self.resume(false) }
     }
 }
-#endif

@@ -213,8 +213,9 @@ extension Api {
     /// asks the server to synthesize the clip of a message that has none yet
     func synthesize(id: String) async throws { _ = try await request("POST", "app/history/\(id)/synthesize") }
 }
+#endif
 
-// MARK: - Two-channel mode (see VoiceProbeChannels.swift)
+// MARK: - Two-channel mode (see TwoChannel.swift)
 
 extension Api: VoiceTransport {
     func queue() async throws -> QueueInfo {
@@ -243,4 +244,3 @@ extension Api: VoiceTransport {
         return try await request("GET", p)
     }
 }
-#endif
