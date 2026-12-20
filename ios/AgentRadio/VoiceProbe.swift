@@ -59,6 +59,7 @@ final class VoiceProbeController: NSObject, ObservableObject {
     @Published var directMusic = false
     @Published private(set) var musicNote: String?
     private var musicChannel: MusicChannel?
+    private var otherAudioTask: Task<Void, Never>?
     private var voiceChannel: VoiceChannel?
     private var voicePlayback: ProbeVoicePlayback?
     private static let duckVolume: Float = 0.25
@@ -281,10 +282,21 @@ final class VoiceProbeController: NSObject, ObservableObject {
         voiceChannel = voice
         music.start()
         voice.start()
+        // pause our music while another app plays its own (Reels): the system hints that secondary audio should be silent
+        otherAudioTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let m = self.musicChannel else { return }
+                let other = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+                if other != m.yielded { self.log.add("other app audio \(other ? "started" : "stopped")"); m.yieldToOtherAudio(other) }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
     private func stopTwoChannel() {
         guard musicChannel != nil else { return }
+        otherAudioTask?.cancel()
+        otherAudioTask = nil
         voiceChannel?.stop()
         voiceChannel = nil
         voicePlayback = nil

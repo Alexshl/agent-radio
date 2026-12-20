@@ -136,7 +136,25 @@ final class MusicChannel {
     }
 
     /// something is loaded into the player
-    var isPlaying: Bool { player?.currentItem != nil }
+    var isPlaying: Bool { player?.currentItem != nil && !yielded }
+
+    /// another app plays non-mixable audio (Reels, a video): our music pauses, voice messages still play
+    private(set) var yielded = false
+    func yieldToOtherAudio(_ on: Bool) {
+        guard on != yielded else { return }
+        yielded = on
+        if on {
+            player?.pause()
+            log("music: paused, other app audio is playing")
+        } else if case .relay = info {
+            log("music: other audio stopped, reopening the relay at the live edge")
+            signature = ""
+            Task { await refresh() }
+        } else {
+            player?.play()
+            log("music: other audio stopped, resumed")
+        }
+    }
 
     func start() {
         refreshTask?.cancel()
@@ -294,7 +312,7 @@ final class MusicChannel {
         }
         player?.volume = volume
         player?.replaceCurrentItem(with: item)
-        player?.play()
+        if !yielded { player?.play() }
 
         var np: [String: Any] = [MPMediaItemPropertyTitle: title, MPNowPlayingInfoPropertyPlaybackRate: 1.0]
         if let artist { np[MPMediaItemPropertyArtist] = artist }
