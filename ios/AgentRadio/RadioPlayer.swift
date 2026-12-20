@@ -354,18 +354,21 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     // MARK: - Lock screen and Control Center
 
+    /// set by the voice-probe two-channel mode, which handles the headset buttons itself
+    static var remoteSuppressed = false
+
     private func registerRemoteCommands() {
         let commands = MPRemoteCommandCenter.shared()
         commands.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.play() }
+            Task { @MainActor in if !Self.remoteSuppressed { self?.play() } }
             return .success
         }
         commands.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.stop() }
+            Task { @MainActor in if !Self.remoteSuppressed { self?.stop() } }
             return .success
         }
         commands.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.toggle() }
+            Task { @MainActor in if !Self.remoteSuppressed { self?.toggle() } }
             return .success
         }
     }

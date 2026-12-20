@@ -280,14 +280,16 @@ final class VoiceProbeController: NSObject, ObservableObject {
 
         let voice = VoiceChannel(deviceId: ProbeDevice.id(), transport: transport, playback: playback, log: logLine)
         voiceChannel = voice
+        RadioPlayer.remoteSuppressed = true
         music.start()
         voice.start()
+        configureSession(duck: false)
         // pause our music while another app plays its own (Reels): the system hints that secondary audio should be silent
         otherAudioTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let m = self.musicChannel else { return }
                 let other = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
-                if other != m.yielded { self.log.add("other app audio \(other ? "started" : "stopped")"); m.yieldToOtherAudio(other) }
+                if other != m.yielded { self.log.add("other app audio \(other ? "started" : "stopped")"); m.yieldToOtherAudio(other); if !self.speaking { self.configureSession(duck: false) } }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -297,6 +299,7 @@ final class VoiceProbeController: NSObject, ObservableObject {
         guard musicChannel != nil else { return }
         otherAudioTask?.cancel()
         otherAudioTask = nil
+        RadioPlayer.remoteSuppressed = false
         voiceChannel?.stop()
         voiceChannel = nil
         voicePlayback = nil
@@ -327,6 +330,13 @@ final class VoiceProbeController: NSObject, ObservableObject {
     private func configureSession(duck: Bool) {
         let s = AVAudioSession.sharedInstance()
         do {
+            // our own music playing: be the main (non-mixable) audio so the headset buttons and Now Playing come to us
+            if let m = musicChannel, !m.yielded {
+                try s.setCategory(.playback, mode: .default, options: [])
+                try s.setActive(true)
+                log.add("session .playback exclusive (own music) active")
+                return
+            }
             try s.setCategory(.playback, mode: .default, options: duck ? [.mixWithOthers, .duckOthers] : [.mixWithOthers])
             try s.setActive(true)
             log.add("session .playback \(duck ? "mixWithOthers+duckOthers" : "mixWithOthers") active")
@@ -436,6 +446,11 @@ final class VoiceProbeController: NSObject, ObservableObject {
             let reason = (n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
             let opts = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(String.init) ?? "none"
             log.add("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason) options=\(opts) \(state)")
+            if t == 1, let m = musicChannel {
+                // another app took the audio (Reels): our music yields, voice goes on over it as a mixable session
+                m.yieldToOtherAudio(true)
+                configureSession(duck: false)
+            }
             if t == 0, liveOn { configureSession(duck: speaking); silent?.play() }
         }
         observe(AVAudioSession.routeChangeNotification) { [weak self] n in
@@ -455,6 +470,11 @@ final class VoiceProbeController: NSObject, ObservableObject {
                     guard let self, self.liveOn else { return }
                     self.log.add("remote command \(name) received \(self.state)")
                     if name == "nextTrack" { self.musicChannel?.next() }
+                    if let m = self.musicChannel {
+                        if name == "play" { m.setUserPaused(false) }
+                        if name == "pause" { m.setUserPaused(true) }
+                        if name == "togglePlayPause" { m.setUserPaused(!m.userPaused) }
+                    }
                     if name == "previousTrack" { self.musicChannel?.previous() }
                 }
                 return .success
