@@ -252,7 +252,10 @@ final class MusicChannel {
         tracks = []
         player?.pause()
         player = nil
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        // keep a paused Now Playing entry, so play on the lock screen still reaches us and turns the music back on
+        let c = MPNowPlayingInfoCenter.default()
+        c.nowPlayingInfo = [MPMediaItemPropertyTitle: "agent-radio", MPNowPlayingInfoPropertyPlaybackRate: 0.0]
+        c.playbackState = .paused
         onKind?(false)
         onNote?("Музику вимкнено (тиша)")
     }
@@ -401,6 +404,15 @@ final class VoiceChannel {
     private var drainTask: Task<Void, Never>?
     private var reportWorker: Task<Void, Never>?
     private var fifo: [VoiceMessage] = []
+    /// set while the output is unsafe (headphones out): queued messages wait
+    private(set) var held = false
+    func hold(_ why: String) { held = true; log("voice: queue held (\(why))") }
+    func release(_ why: String) {
+        guard held else { return }
+        held = false
+        log("voice: queue released (\(why))")
+        kick()
+    }
     private var known = Set<String>()
     private var knownOrder: [String] = []
     private var lastState: [String: String] = [:]
@@ -500,7 +512,7 @@ final class VoiceChannel {
     }
 
     private func drain() async {
-        while !fifo.isEmpty, !Task.isCancelled {
+        while !fifo.isEmpty, !Task.isCancelled, !held {
             let m = fifo.removeFirst()
             var startedSent = false
             let ok = await playback.play(m) { [weak self] in

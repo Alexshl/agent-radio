@@ -156,8 +156,16 @@ final class TwoChannelPlayer: ObservableObject {
     /// the station's source or music switch changed
     func sourceChanged() { musicChannel?.sourceChanged() }
 
+    /// set by the app: turns the station's «Музика» switch on or off
+    var setMusicSwitch: ((Bool) -> Void)?
+
     func observeSource(_ changes: AnyPublisher<String?, Never>) {
-        changes.removeDuplicates().dropFirst().sink { [weak self] _ in self?.sourceChanged() }.store(in: &cancellables)
+        changes.removeDuplicates().dropFirst().sink { [weak self] key in
+            guard let self else { return }
+            // music switched back on (in the app or on the web): a pause from the lock screen no longer holds it
+            if key?.hasSuffix("|true") == true { self.musicChannel?.setUserPaused(false) }
+            self.sourceChanged()
+        }.store(in: &cancellables)
     }
 
     // MARK: - Session
@@ -244,6 +252,23 @@ final class TwoChannelPlayer: ObservableObject {
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             Task { @MainActor in self?.interruption(n) }
         })
+        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+            let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor in self?.routeChanged(raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))) }
+        })
+    }
+
+    /// headphones out: the voice must not go on through the speaker (private text); hold it until they are back or play is pressed
+    private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
+        guard isActive, let reason else { return }
+        if reason == .oldDeviceUnavailable {
+            log("route lost: holding the voice, pausing the music")
+            voiceChannel?.hold("route lost")
+            if speaking { voicePlayback?.cancel() }
+            musicChannel?.setUserPaused(true)
+        } else if reason == .newDeviceAvailable {
+            voiceChannel?.release("new output")
+        }
     }
 
     private func interruption(_ n: Notification) {
@@ -251,6 +276,8 @@ final class TwoChannelPlayer: ObservableObject {
         let t = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 99
         let reason = (n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
         log("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason)")
+        // a call or Reels stops the clip without a delegate callback: end it as failed so the queue and the duck do not hang
+        if t == 1, speaking { log("voice: clip interrupted"); voicePlayback?.cancel() }
         if t == 1, let m = musicChannel {
             // another app took the audio (Reels): our music yields, voice goes on over it as a mixable session
             m.yieldToOtherAudio(true)
@@ -272,9 +299,15 @@ final class TwoChannelPlayer: ObservableObject {
                     guard let self, self.isActive, let m = self.musicChannel else { return }
                     self.log("remote command \(name)")
                     switch name {
-                    case "play": m.setUserPaused(false)
+                    case "play":
+                        self.voiceChannel?.release("play pressed")
+                        m.setUserPaused(false); self.setMusicSwitch?(true)
                     // the system may keep sending pause for the headset press; pause while paused means resume
-                    case "pause", "togglePlayPause": m.setUserPaused(!m.userPaused)
+                    case "pause", "togglePlayPause":
+                        // pause only what is audible now; pause on silent music (switch off, paused) means resume
+                        let pause = m.isPlaying && !m.userPaused
+                        if !pause { self.voiceChannel?.release("play pressed") }
+                        m.setUserPaused(pause); self.setMusicSwitch?(!pause)
                     case "nextTrack": m.next()
                     default: m.previous()
                     }

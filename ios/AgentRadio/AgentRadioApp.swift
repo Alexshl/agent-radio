@@ -21,6 +21,8 @@ struct AgentRadioApp: App {
         vr.api = { [weak store] in store?.currentApi }
         let two = TwoChannelPlayer(radio: player, api: { [weak store] in store?.currentApi })
         two.observeSource(store.$radio.map { r in r.map { "\($0.station.source)|\($0.station.musicOn.map(String.init) ?? "-")" } }.eraseToAnyPublisher())
+        // lock-screen and headset play/pause in two-channel mode flip the «Музика» switch (voice keeps going)
+        two.setMusicSwitch = { [weak store] on in store?.setMusic(on) }
         _twoChannel = StateObject(wrappedValue: two)
         // recording a voice reply pauses whatever plays (the stream or the two channels) and resumes it after
         vr.pauseRadio = { [weak player, weak two] in
