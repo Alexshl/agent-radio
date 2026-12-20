@@ -144,7 +144,12 @@ final class MusicChannel {
     func setUserPaused(_ on: Bool) {
         userPaused = on
         if on { player?.pause() } else if !yielded { player?.play() }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] = on ? 0.0 : 1.0
+        let c = MPNowPlayingInfoCenter.default()
+        var np = c.nowPlayingInfo ?? [:]
+        np[MPNowPlayingInfoPropertyPlaybackRate] = on ? 0.0 : 1.0
+        if let t = player?.currentTime().seconds, t.isFinite { np[MPNowPlayingInfoPropertyElapsedPlaybackTime] = t }
+        c.nowPlayingInfo = np
+        c.playbackState = on ? .paused : .playing
         log("music: \(on ? "paused" : "resumed") by the user")
     }
     func yieldToOtherAudio(_ on: Bool) {
@@ -325,6 +330,7 @@ final class MusicChannel {
         if let artist { np[MPMediaItemPropertyArtist] = artist }
         if let duration { np[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = np
+        MPNowPlayingInfoCenter.default().playbackState = userPaused ? .paused : .playing
     }
 
     private func itemEnded(_ item: AVPlayerItem) {

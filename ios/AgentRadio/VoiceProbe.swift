@@ -95,6 +95,12 @@ final class VoiceProbeController: NSObject, ObservableObject {
         // the radio owns the audio session: live voice needs it stopped
         player.$wantsPlaying.sink { [weak self] wants in
             guard let self, wants, self.liveOn else { return }
+            if self.musicChannel != nil {
+                // two-channel mode owns the audio: a stray start of the mixed stream is undone
+                self.log.add("WARNING: radio started in two-channel mode (source: \(Thread.callStackSymbols.dropFirst(3).first ?? "?")), stopping it")
+                Task { @MainActor in self.player.stop(); self.configureSession(duck: false) }
+                return
+            }
             self.log.add("WARNING: radio started while live voice is on, switching live voice off")
             self.setLive(false)
         }.store(in: &cancellables)
@@ -472,7 +478,8 @@ final class VoiceProbeController: NSObject, ObservableObject {
                     if name == "nextTrack" { self.musicChannel?.next() }
                     if let m = self.musicChannel {
                         if name == "play" { m.setUserPaused(false) }
-                        if name == "pause" { m.setUserPaused(true) }
+                        // the system may keep sending pause for the headset press; pause while paused means resume
+                        if name == "pause" { m.setUserPaused(!m.userPaused) }
                         if name == "togglePlayPause" { m.setUserPaused(!m.userPaused) }
                     }
                     if name == "previousTrack" { self.musicChannel?.previous() }

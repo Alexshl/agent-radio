@@ -375,6 +375,8 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     private func updateNowPlaying() {
         let center = MPNowPlayingInfoCenter.default()
+        // the voice-probe two-channel mode owns Now Playing then
+        if Self.remoteSuppressed { return }
         guard wantsPlaying else {
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
