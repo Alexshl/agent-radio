@@ -122,6 +122,7 @@ final class TwoChannelPlayer: ObservableObject {
                     self.log("other app audio \(other ? "started" : "stopped")")
                     m.yieldToOtherAudio(other)
                     if !self.speaking { self.configureSession(duck: false) }
+                    self.restartKeepAlive("other app audio \(other ? "started" : "stopped")")
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
@@ -222,6 +223,15 @@ final class TwoChannelPlayer: ObservableObject {
         #endif
     }
 
+    private func restartKeepAlive(_ why: String) {
+        guard Self.keepAlive, isActive else { return }
+        if silent?.isPlaying == true { return }
+        if silent?.play() == true { log("keep-alive resumed (\(why))"); return }
+        silent = nil
+        startSilentLoop()
+        log("keep-alive restarted (\(why))")
+    }
+
     #if BACKGROUND_KEEPALIVE
     static let keepAlive = true
     #else
@@ -245,8 +255,10 @@ final class TwoChannelPlayer: ObservableObject {
             // another app took the audio (Reels): our music yields, voice goes on over it as a mixable session
             m.yieldToOtherAudio(true)
             configureSession(duck: false)
+            // the interruption stopped our players, the keep-alive loop too: without it iOS suspends us under Reels
+            restartKeepAlive("interruption began")
         }
-        if t == 0 { configureSession(duck: speaking); silent?.play() }
+        if t == 0 { configureSession(duck: speaking); restartKeepAlive("interruption ended") }
     }
 
     // MARK: - Remote commands
