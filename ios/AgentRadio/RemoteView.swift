@@ -207,6 +207,10 @@ private struct NowSection: View {
                     Text(verbatim: (twoChannel.isActive ? twoChannel.note : nil) ?? store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
                     LiveState()
+                    if !TwoChannelPlayer.keepAlive, twoChannel.isActive, !twoChannel.musicAudible {
+                        Text(verbatim: "Музика не грає — у фоні голос не звучатиме, тримайте застосунок відкритим")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

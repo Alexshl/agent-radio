@@ -116,6 +116,8 @@ final class TwoChannelPlayer: ObservableObject {
             while !Task.isCancelled {
                 guard let self, let m = self.musicChannel else { return }
                 let other = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+                let audible = m.isPlaying && !m.userPaused
+                if audible != self.musicAudible { self.musicAudible = audible }
                 if other != m.yielded {
                     self.log("other app audio \(other ? "started" : "stopped")")
                     m.yieldToOtherAudio(other)
@@ -198,6 +200,10 @@ final class TwoChannelPlayer: ObservableObject {
 
     /// keeps the app alive in the background so it can poll; plays zeros, so nothing is audible
     private func startSilentLoop() {
+        #if !BACKGROUND_KEEPALIVE
+        log("keep-alive is off in this build: background voice needs our music playing")
+        return
+        #else
         let rate = 8000, frames = rate
         var wav = Data()
         func u32(_ v: Int) { var x = UInt32(v).littleEndian; wav.append(Data(bytes: &x, count: 4)) }
@@ -213,7 +219,16 @@ final class TwoChannelPlayer: ObservableObject {
             silent = p
             log("silent loop keeps the app alive in the background")
         } catch { logSession("silent loop", error) }
+        #endif
     }
+
+    #if BACKGROUND_KEEPALIVE
+    static let keepAlive = true
+    #else
+    static let keepAlive = false
+    #endif
+    /// our music is audible now (not silence, not paused, not yielding to another app)
+    @Published private(set) var musicAudible = false
 
     private func registerInterruption() {
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in

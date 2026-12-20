@@ -15,8 +15,12 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
   configs:
+    # BACKGROUND_KEEPALIVE: the near-silent loop that keeps two-channel voice alive in the background while
+    # our music is silent. Personal builds only; Release (App Store) has it off (App Review 2.5.4).
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG BACKGROUND_KEEPALIVE"
     Probe:
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG VOICE_PROBE"
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG VOICE_PROBE BACKGROUND_KEEPALIVE"
 targets:
   AgentRadio:
     type: application

@@ -30,6 +30,27 @@ Keeping it installed:
 2. Open the app, tap Paste, then Save. The link is stored in the Keychain; the screen then shows only the host and a masked token. "Remove link" deletes it.
 3. Tap the big Play button. Stop sets "do not resume"; Play and the lock screen play button both reconnect fresh.
 
+## Two-channel mode
+
+The setting «Режим відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`, the default) and «Два канали»:
+
+- Music plays straight on the device, from `GET /api/app/queue`.
+- Voice comes from the long poll `GET /api/app/voice/next`, and the music is ducked while it speaks.
+- `/stream` is not opened in this mode.
+- Server side: `docs/voice-channel.md`.
+
+Presence and «listening»:
+
+- The device counts as present while it polls. Presence ends at once when the mode is switched off, because the app sends `DELETE /api/app/voice/device`. If the app dies, presence ends 60 s after its last poll.
+- Agents' «listening» adds the server's 180 s listener grace on top.
+- So after a switch-off agents see «not listening» after about 3 min. After a crash or kill it takes up to about 4 min (240 s).
+
+Background keep-alive (compile flag `BACKGROUND_KEEPALIVE`):
+
+- While our music is silent or yields to another app, a near-silent loop keeps the app alive so the voice still arrives in the background.
+- The flag is on in Debug and Probe (personal builds) and off in Release (App Store, App Review 2.5.4).
+- Without it, background voice works only while our music plays, and the app says so under the title.
+
 ## Reading the log
 
 Open the Log row at the bottom of the screen: the last 200 events with timestamps (interruption began/ended with raw options and reason, route changes, reconnects, errors, ICY titles). Tap "Copy log" and paste it where you need it. To learn what dictation sends: play, dictate in another app, return, and copy the log.
