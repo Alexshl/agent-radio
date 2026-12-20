@@ -20,7 +20,7 @@ Long poll. `device` matches `[A-Za-z0-9-]{1,64}`. Answer: `{"messages":[{id,sess
 - At most 10 devices with an open poll per user (429 `too_many_polls`); a new poll of the same device replaces its old one.
 - A device never gets a message handed over before it became present, gets each message at most twice (once per hand-over round) and never again after it reported `started` or `played`. A message that finished meanwhile (the engine played a mixed one, another device played a device one) is still offered, up to 180 s after the push, to every device that was present at the push and has not reported it. If the response of a poll is lost the device gets the same message once more, at least 30 s after the first offer, when it has reported nothing (inside the 180 s window; also for mixed and finished messages). The client dedupes by message id and REPEATS its last report when it gets an id it already knows.
 
-`DELETE /api/app/voice/device?device=<id>` ends the presence at once.
+`DELETE /api/app/voice/device?device=<id>` ends the presence at once; agents still see `listening` for the 180 s grace after it (measured on prod on 2026-12-20: switch-off to `listening: no` in about 3 min).
 
 ## `POST /api/app/voice/:id/state`
 
@@ -34,4 +34,4 @@ Body `{"device","state":"started"|"played"|"failed"}`. Own messages only (404 ot
 - Only devices present (`route = 'device'`, nothing is pushed to the engine): onair, then `started` gives playing, `played` gives aired. No `started` within 30 s: offered once more; if round 2 also gets none, the message is held once as waiting while younger than 180 s (no third offer to a device), then failed (`not_started`). Every device gone before the start: back to waiting (the route is kept) while the message is younger than the 180 s hold, then it goes to whoever returns. A playing message without `played` ends after its length plus a minute.
 - Uploaded audio (`/api/play`) and the routing announcements go to devices the same way; learn-mode intros stay engine-only.
 
-Presence is not instant on a crash: after the app dies, agents may still see `listening` for up to about 240 s (60 s presence plus the 180 s grace).
+Presence is not instant on a crash: after the app dies (no DELETE), the device stops counting as present after 60 s, and agents may still see `listening` for up to about 240 s (60 s presence plus the 180 s grace).
