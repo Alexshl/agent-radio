@@ -191,6 +191,21 @@ describe('classifier text guard', () => {
     expect(safeText('отвечай deploy да', 'да', all)).toBe('да')
     expect(safeText('привет', '', all)).toBe('привет')
   })
+  it('a content verb or a generic label word is content, not an address', () => {
+    const trio = [cand('l', 'abyss лаунчер'), cand('t', 'agparts тесты'), cand('r', 'my-radio сервер')]
+    expect(safeText('скажи сервер упал', 'упал', trio)).toBe('скажи сервер упал')
+    expect(safeText('напиши что готово', 'что готово', trio)).toBe('напиши что готово')
+    expect(safeText('отправь agparts да', 'да', trio)).toBe('отправь agparts да')
+    expect(safeText('сервер упал', 'упал', trio)).toBe('сервер упал')
+    expect(safeText('тесты зелёные', 'зелёные', trio)).toBe('тесты зелёные')
+    expect(safeText('ответь abyss да, делай', 'да, делай', trio)).toBe('да, делай')
+    expect(safeText('в сессию my-radio да', 'да', trio)).toBe('да')
+    const solo = [cand('s', 'сервер'), cand('d', 'дизайн'), cand('r', 'радио')]
+    expect(safeText('сервер упал', 'упал', solo)).toBe('сервер упал')
+    expect(safeText('дизайн готов', 'готов', solo)).toBe('дизайн готов')
+    expect(safeText('ответь сервер да', 'да', solo)).toBe('да')
+    expect(safeText('в сессию дизайн готово', 'готово', solo)).toBe('готово')
+  })
   it('a rewritten text of the model never reaches the reply', async () => {
     const r = await llmClassifier(fakeLlm({ target: 'c1', confidence: 0.95, reason: 'x', text: 'совсем другой текст' }))('да, делай', all)
     expect(r.text).toBe('да, делай')

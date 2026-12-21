@@ -71,15 +71,15 @@ export function similarity(a: string, b: string): number {
 }
 
 // verbs that address an answer: "reply to X ..."
-const REPLY_VERBS = new Set(
+export const REPLY_VERBS = new Set(
   ['ответь', 'ответить', 'отвечай', 'відповідай', 'відповісти', 'відповідь', 'reply', 'respond', 'answer'].map((w) => w.toLowerCase()),
 )
 // verbs that usually start the content ("tell the server ...", "напиши тесты ..."): a name after them is only a hint, the dialog history decides
-const CONTENT_VERBS = new Set(
+export const CONTENT_VERBS = new Set(
   ['отправь', 'передай', 'скажи', 'напиши', 'відправ', 'надішли', 'перешли', 'tell', 'say', 'send', 'write'].map((w) => w.toLowerCase()),
 )
 const VERBS = new Set([...REPLY_VERBS, ...CONTENT_VERBS])
-const SESSION_WORDS = new Set(['сессию', 'сессии', 'сессия', 'сесію', 'сесії', 'сесія', 'session', 'sessions', 'чат', 'chat'])
+export const SESSION_WORDS = new Set(['сессию', 'сессии', 'сессия', 'сесію', 'сесії', 'сесія', 'session', 'sessions', 'чат', 'chat'])
 const PREPS = new Set(['в', 'во', 'у', 'на', 'до', 'для', 'to', 'in', 'into', 'for', 'at'])
 const ABOUT = new Set(['про', 'о', 'об', 'по', 'about', 'on', 'called', 'named', 'з', 'с', 'with'])
 const POLITE = new Set(['будь', 'ласка', 'пожалуйста', 'please', 'ну', 'так', 'okay', 'ok'])
@@ -188,7 +188,7 @@ const tokensOf = (label: string) => label.split(/\s+/).map(keyOf)
 
 // `reply`: the sentence has an address form ("ответь ...", "в сессию ..."). Without it a label that is one common noun ("дизайн", "радио") is
 // only a weak hint: the word is more likely a part of the sentence ("напиши дизайн документ").
-function namesOf(c: Candidate, all: Candidate[], reply: boolean): Names {
+export function namesOf(c: Candidate, all: Candidate[], reply: boolean): Names {
   const rest = all.filter((o) => o !== c)
   const others = new Set(rest.flatMap((o) => wordsOf(o.label)))
   const otherTokens = new Set(rest.flatMap((o) => tokensOf(o.label)))

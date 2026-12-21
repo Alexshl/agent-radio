@@ -1,7 +1,7 @@
 // LLM classifier: which session does the sentence answer. Only ids of the given candidates are accepted.
 import { z } from 'zod'
 import type { LlmService } from '../learn/llm'
-import { ADDRESS_WORDS, keyOf, similarity } from './explicit'
+import { CONTENT_VERBS, keyOf, namesOf, REPLY_VERBS, SESSION_WORDS, similarity } from './explicit'
 import type { Candidate } from './types'
 
 export const classifierSchema = z.object({
@@ -54,19 +54,25 @@ export function classifierPrompt(text: string, candidates: Candidate[], now = Da
 const STOP = new Set(['в', 'у', 'до', 'для', 'про', 'to', 'in', 'for', 'about', 'the', 'сессию', 'сесію', 'session'])
 const bare = (s: string) => s.replace(/^[\s,:;—–.!?"'«»-]+|[\s,:;—–.!?"'«»-]+$/g, '')
 
-// The model's text is accepted only when it is the original with a short leading address removed (the removed words are a verb, a
-// "to session" phrase or look like a session name); otherwise the transcript goes as it is.
+// The model's text is accepted only when it is the original with a short leading address removed: a reply verb ("ответь"), a "to session"
+// phrase or a distinctive session name. A content verb (скажи / напиши / отправь) starts the content itself, so a sentence that begins
+// with one goes as it is ("скажи сервер упал" must not become "упал"); generic or shared label words are content too.
 export function safeText(original: string, proposed: string, candidates: Candidate[] = []): string {
   const o = bare(original)
   const p = bare(proposed)
   if (!p || o.length <= p.length || !o.toLowerCase().endsWith(p.toLowerCase())) return original
   const head = o.slice(0, o.length - p.length).match(/[\p{L}\p{N}_-]+/gu) ?? []
   if (!head.length || head.length > 5) return original
-  const names = candidates
-    .flatMap((c) => [c.label, ...c.label.split(/[^\p{L}\p{N}]+/u), ...(c.host ? [c.host] : [])])
-    .map(keyOf)
-    .filter((k) => k.length >= 3)
-  const addressy = (w: string) => ADDRESS_WORDS.has(w.toLowerCase()) || names.some((n) => similarity(keyOf(w), n) >= 0.6)
+  const lower = head.map((w) => w.toLowerCase())
+  if (CONTENT_VERBS.has(lower[0] as string)) return original
+  const reply = lower.some((w) => REPLY_VERBS.has(w) || SESSION_WORDS.has(w))
+  // after a reply verb or a session word every label word is an address; without one only a distinctive name is
+  const names = candidates.flatMap((c) => {
+    const n = namesOf(c, candidates, reply)
+    return reply ? [...n.strong, ...n.weak] : n.strong
+  })
+  const addressy = (w: string) =>
+    REPLY_VERBS.has(w.toLowerCase()) || SESSION_WORDS.has(w.toLowerCase()) || names.some((n) => similarity(keyOf(w), n) >= 0.6)
   return head.every((w) => addressy(w) || STOP.has(w.toLowerCase())) && head.some(addressy) ? p : original
 }
 
