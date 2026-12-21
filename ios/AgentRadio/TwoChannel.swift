@@ -404,14 +404,17 @@ final class VoiceChannel {
     private var drainTask: Task<Void, Never>?
     private var reportWorker: Task<Void, Never>?
     private var fifo: [VoiceMessage] = []
-    /// set while the output is unsafe (headphones out): queued messages wait
-    private(set) var held = false
-    func hold(_ why: String) { held = true; log("voice: queue held (\(why))") }
-    func release(_ why: String) {
-        guard held else { return }
-        held = false
-        log("voice: queue released (\(why))")
-        kick()
+    /// reasons the voice must stay silent (headphones out, a phone call, another app on the mic): queued messages wait
+    private var holds = Set<String>()
+    var held: Bool { !holds.isEmpty }
+    func hold(_ key: String, _ why: String) {
+        guard holds.insert(key).inserted else { return }
+        log("voice: queue held (\(why))")
+    }
+    func release(_ key: String, _ why: String) {
+        guard holds.remove(key) != nil else { return }
+        log("voice: \(key) hold released (\(why))\(held ? ", still held" : "")")
+        if !held { kick() }
     }
     private var known = Set<String>()
     private var knownOrder: [String] = []

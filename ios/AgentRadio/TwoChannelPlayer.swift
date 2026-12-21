@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CallKit
 import MediaPlayer
 
 /// "Режим відтворення": the mixed /stream or two channels (music straight from /queue + voice from /voice/next)
@@ -73,6 +74,7 @@ final class TwoChannelPlayer: ObservableObject {
         self.mode = PlaybackMode.load(defaults)
         registerRemoteCommands()
         registerInterruption()
+        registerCalls()
         // two-channel mode owns the audio: a stray start of the mixed stream is undone
         radio.$wantsPlaying.sink { [weak self] wants in
             guard let self, wants, self.isActive else { return }
@@ -137,7 +139,7 @@ final class TwoChannelPlayer: ObservableObject {
                 let other = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
                 let audible = m.isPlaying && !m.userPaused
                 if audible != self.musicAudible { self.musicAudible = audible }
-                if other != m.yielded {
+                if other != m.yielded, !self.inCall, !self.micTaken {
                     self.log("other app audio \(other ? "started" : "stopped")")
                     m.yieldToOtherAudio(other)
                     if !self.speaking { self.configureSession(duck: false) }
@@ -179,7 +181,7 @@ final class TwoChannelPlayer: ObservableObject {
     /// our music is paused on this device only (lock screen, headset, headphones out); the voice goes on
     @Published private(set) var musicPaused = false
     func resumeMusic() {
-        voiceChannel?.release("play in the app")
+        voiceChannel?.release("route", "play in the app")
         musicChannel?.setUserPaused(false)
         musicPaused = false
     }
@@ -286,12 +288,12 @@ final class TwoChannelPlayer: ObservableObject {
         guard isActive, let reason else { return }
         if reason == .oldDeviceUnavailable {
             log("route lost: holding the voice, pausing the music")
-            voiceChannel?.hold("route lost")
+            voiceChannel?.hold("route", "route lost")
             if speaking { voicePlayback?.cancel() }
             musicChannel?.setUserPaused(true)
             musicPaused = true
         } else if reason == .newDeviceAvailable {
-            voiceChannel?.release("new output")
+            voiceChannel?.release("route", "new output")
         }
     }
 
@@ -299,17 +301,59 @@ final class TwoChannelPlayer: ObservableObject {
         guard isActive else { return }
         let t = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 99
         let reason = (n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
-        log("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason)")
+        let media = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+        log("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason) otherMedia=\(media) call=\(inCall)")
         // a call or Reels stops the clip without a delegate callback: end it as failed so the queue and the duck do not hang
         if t == 1, speaking { log("voice: clip interrupted"); voicePlayback?.cancel() }
-        if t == 1, let m = musicChannel {
-            // another app took the audio (Reels): our music yields, voice goes on over it as a mixable session
-            m.yieldToOtherAudio(true)
-            configureSession(duck: false)
-            // the interruption stopped our players, the keep-alive loop too: without it iOS suspends us under Reels
-            restartKeepAlive("interruption began")
+        if t == 1 {
+            if inCall || !media {
+                // a phone call, dictation or a voice recorder: no sound from us at all until it ends
+                micTaken = true
+                voiceChannel?.hold("interruption", inCall ? "phone call" : "another app took the audio (mic?)")
+                musicChannel?.yieldToOtherAudio(true)
+                return
+            }
+            if let m = musicChannel {
+                // another app plays media (Reels): our music yields, voice goes on over it as a mixable session
+                m.yieldToOtherAudio(true)
+                configureSession(duck: false)
+                // the interruption stopped our players, the keep-alive loop too: without it iOS suspends us under Reels
+                restartKeepAlive("interruption began")
+            }
         }
-        if t == 0 { configureSession(duck: speaking); restartKeepAlive("interruption ended") }
+        if t == 0 {
+            micTaken = false
+            voiceChannel?.release("interruption", "interruption ended")
+            if inCall { return }
+            configureSession(duck: speaking); restartKeepAlive("interruption ended")
+        }
+    }
+
+    // MARK: - Phone calls
+
+    /// a non-media interruption (dictation, a recorder) is active
+    private var micTaken = false
+    private let callObserver = CXCallObserver()
+    private lazy var callDelegate = CallWatch { [weak self] in self?.callsChanged() }
+    private var inCall: Bool { callObserver.calls.contains { !$0.hasEnded } }
+
+    private func registerCalls() {
+        callObserver.setDelegate(callDelegate, queue: .main)
+    }
+
+    /// during any call (phone, FaceTime, WhatsApp via CallKit) the radio makes no sound: voice held, the playing clip cut
+    private func callsChanged() {
+        guard isActive else { return }
+        if inCall {
+            if speaking { log("voice: clip cut by a call"); voicePlayback?.cancel() }
+            voiceChannel?.hold("call", "phone call")
+            musicChannel?.yieldToOtherAudio(true)
+        } else {
+            voiceChannel?.release("call", "call ended")
+            micTaken = false
+            voiceChannel?.release("interruption", "call ended")
+            configureSession(duck: speaking); restartKeepAlive("call ended")
+        }
     }
 
     // MARK: - Remote commands
@@ -324,13 +368,13 @@ final class TwoChannelPlayer: ObservableObject {
                     self.log("remote command \(name)")
                     switch name {
                     case "play":
-                        self.voiceChannel?.release("play pressed")
+                        self.voiceChannel?.release("route", "play pressed")
                         m.setUserPaused(false); self.musicPaused = false
                     // the system may keep sending pause for the headset press; pause while paused means resume
                     case "pause", "togglePlayPause":
                         // pause only what is audible now; pause on silent music (switch off, paused) means resume
                         let pause = m.isPlaying && !m.userPaused
-                        if !pause { self.voiceChannel?.release("play pressed") }
+                        if !pause { self.voiceChannel?.release("route", "play pressed") }
                         m.setUserPaused(pause); self.musicPaused = pause
                     case "nextTrack": m.next()
                     default: m.previous()
@@ -340,4 +384,10 @@ final class TwoChannelPlayer: ObservableObject {
             }
         }
     }
+}
+
+private final class CallWatch: NSObject, CXCallObserverDelegate {
+    let changed: () -> Void
+    init(_ changed: @escaping () -> Void) { self.changed = changed }
+    func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) { changed() }
 }
