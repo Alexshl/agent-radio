@@ -23,6 +23,11 @@ struct AgentRadioApp: App {
         two.observeSource(store.$radio.map { r in r.map { "\($0.station.source)|\($0.station.musicOn.map(String.init) ?? "-")" } }.eraseToAnyPublisher())
         // the «Рівні» sliders also drive the two channels on the device (the server mix only covers /stream)
         store.$radio.compactMap { $0?.station }.sink { [weak two] s in two?.setLevels(musicDb: s.musicGainDb, voiceDb: s.voiceGainDb) }.store(in: &two.cancellablesForApp)
+        // the station changed to a real source elsewhere (web, another device): the phone folder is dropped
+        store.$radio.compactMap { $0?.station.source }.removeDuplicates().sink { [weak store, weak two] src in
+            guard let two, store?.busy == nil, src != .silence else { return }
+            two.library.select(nil)
+        }.store(in: &two.cancellablesForApp)
         _twoChannel = StateObject(wrappedValue: two)
         // recording a voice reply pauses whatever plays (the stream or the two channels) and resumes it after
         vr.pauseRadio = { [weak player, weak two] in
@@ -57,6 +62,7 @@ struct AgentRadioApp: App {
                 .environmentObject(store)
                 .environmentObject(reply)
                 .environmentObject(twoChannel)
+                .environmentObject(twoChannel.library)
                 #if VOICE_PROBE
                 .environmentObject(probe)
                 #endif

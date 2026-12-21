@@ -59,6 +59,8 @@ final class TwoChannelPlayer: ObservableObject {
     private let radio: RadioPlayer
     private let api: () -> Api?
     private let defaults: UserDefaults
+    let library: LocalLibrary
+    private var localTask: Task<Void, Never>?
     private var musicChannel: MusicChannel?
     private var voiceChannel: VoiceChannel?
     private var voicePlayback: ClipVoicePlayback?
@@ -67,14 +69,20 @@ final class TwoChannelPlayer: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var observers: [NSObjectProtocol] = []
 
-    init(radio: RadioPlayer, api: @escaping () -> Api?, defaults: UserDefaults = .standard) {
+    init(radio: RadioPlayer, api: @escaping () -> Api?, defaults: UserDefaults = .standard, library: LocalLibrary? = nil) {
         self.radio = radio
         self.api = api
         self.defaults = defaults
+        self.library = library ?? LocalLibrary(defaults: defaults)
         self.mode = PlaybackMode.load(defaults)
         registerRemoteCommands()
         registerInterruption()
         registerCalls()
+        // a phone folder picked or dropped while playing
+        self.library.$selectedId.dropFirst().removeDuplicates().sink { [weak self] id in self?.syncLocal(id: id) }.store(in: &cancellables)
+        self.library.$shuffle.dropFirst().removeDuplicates().sink { [weak self] _ in
+            Task { @MainActor in self?.syncLocal(id: self?.library.selectedId, restart: true) }
+        }.store(in: &cancellables)
         // two-channel mode owns the audio: a stray start of the mixed stream is undone
         radio.$wantsPlaying.sink { [weak self] wants in
             guard let self, wants, self.isActive else { return }
@@ -129,6 +137,8 @@ final class TwoChannelPlayer: ObservableObject {
         let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)
         voiceChannel = voice
         music.setVolume(musicBase)
+        // a picked phone folder plays instead of the server queue
+        syncLocal(id: library.selectedId)
         music.start()
         voice.start()
         configureSession(duck: false)
@@ -156,6 +166,8 @@ final class TwoChannelPlayer: ObservableObject {
         isActive = false
         otherAudioTask?.cancel()
         otherAudioTask = nil
+        localTask?.cancel()
+        localTask = nil
         voiceChannel?.stop()
         voiceChannel = nil
         voicePlayback = nil
@@ -174,6 +186,27 @@ final class TwoChannelPlayer: ObservableObject {
         do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false)", error) }
         log("stopped")
     }
+
+    /// plays the picked phone folder (nil: back to the server's queue); the server source is set to silence by the UI
+    private func syncLocal(id: String?, restart: Bool = false) {
+        guard isActive, let music = musicChannel else { return }
+        localTask?.cancel()
+        guard let id else { localTask = nil; music.stopLocal(); return }
+        if music.isLocal && !restart && localId == id { return }
+        localId = id
+        music.beginLocal()
+        localTask = Task { [weak self] in
+            guard let self else { return }
+            guard let opened = await self.library.open(id) else {
+                self.log("phone folder cannot be opened")
+                self.note = "Папку не відкрито, додайте її знову"
+                return
+            }
+            guard !Task.isCancelled, let m = self.musicChannel else { opened.release(); return }
+            m.playLocal(files: opened.files, shuffle: self.library.shuffle, release: opened.release)
+        }
+    }
+    private var localId: String?
 
     /// the station's source or music switch changed
     func sourceChanged() { musicChannel?.sourceChanged() }

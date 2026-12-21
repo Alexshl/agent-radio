@@ -409,12 +409,13 @@ private struct ReplaySection: View {
 // MARK: - Sources
 
 private enum SourceTab: String, CaseIterable, Identifiable {
-    case playlists = "Плейлисти", folders = "Папки", stations = "Станції"
+    case playlists = "Плейлисти", folders = "Папки", stations = "Станції", phone = "На телефоні"
     var id: String { rawValue }
 }
 
 private struct SourcesSection: View {
     @EnvironmentObject private var store: RemoteStore
+    @EnvironmentObject private var library: LocalLibrary
     @State private var tab: SourceTab = .stations
     @State private var tabSet = false
 
@@ -436,8 +437,11 @@ private struct SourcesSection: View {
             .pickerStyle(.segmented)
             .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
+            if tab == .phone {
+                PhoneFolders()
+            }
             let items = rows
-            if items.isEmpty {
+            if items.isEmpty && tab != .phone {
                 Text(verbatim: "Тут поки порожньо").foregroundStyle(.secondary)
             }
             ForEach(items) { it in
@@ -465,7 +469,7 @@ private struct SourcesSection: View {
                         .frame(width: it.path == nil ? 24 : 40, alignment: it.path == nil ? .center : .trailing)
                         .foregroundStyle(it.active ? Color.accentColor : Color.secondary)
                     }
-                Button { if !it.active { store.setSource(it.source, key: it.id) } } label: {
+                Button { if !it.active { library.select(nil); store.setSource(it.source, key: it.id) } } label: {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: it.name).foregroundStyle(.primary).lineLimit(1)
@@ -490,6 +494,7 @@ private struct SourcesSection: View {
             guard let r, !tabSet else { return }
             tabSet = true
             switch r.station.source {
+            case .silence where library.selectedId != nil: tab = .phone
             case .silence, .userPlaylist: tab = .playlists
             case let .playlist(d, _):
                 tab = .folders
@@ -535,6 +540,8 @@ private struct SourcesSection: View {
                     active: dir == f.path, source: .playlist(dir: f.path, order: order),
                     depth: f.path.split(separator: "/").count - 1, path: f.path, hasChildren: parents.contains(f.path))
             }
+        case .phone:
+            return []
         case .stations:
             var rows = r.presets.map { p -> Row in
                 var on = false
@@ -548,5 +555,64 @@ private struct SourcesSection: View {
             }
             return rows
         }
+    }
+}
+
+// MARK: - Phone folders
+
+/// «На телефоні»: music from folders on this device, two-channel mode only; the server source is set to silence
+private struct PhoneFolders: View {
+    @EnvironmentObject private var store: RemoteStore
+    @EnvironmentObject private var library: LocalLibrary
+    @EnvironmentObject private var twoChannel: TwoChannelPlayer
+    @State private var picking = false
+
+    var body: some View {
+        content
+            .sheet(isPresented: $picking) { FolderPicker { urls in picking = false; library.add(urls) }.ignoresSafeArea() }
+            .task { await library.rescan() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if twoChannel.mode != .twoChannels {
+            Text(verbatim: "Музика з телефону грає лише в режимі «Два канали». Увімкніть його в розділі «Рівні».")
+                .font(.footnote).foregroundStyle(.secondary)
+        } else {
+            ForEach(library.folders) { f in
+                let on = library.selectedId == f.id
+                Button {
+                    guard !on else { return }
+                    library.select(f.id)
+                    store.setSource(.silence, key: "local:\(f.id)")
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "folder").frame(width: 24).foregroundStyle(on ? Color.accentColor : Color.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: f.name).foregroundStyle(.primary).lineLimit(1)
+                            if let n = library.counts[f.id] {
+                                Text(verbatim: Self.tracks(n)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .swipeActions {
+                    Button(role: .destructive) { library.remove(f.id) } label: { Label("Прибрати", systemImage: "trash") }
+                }
+            }
+            Button { picking = true } label: { Label("Додати папку", systemImage: "folder.badge.plus") }
+                .buttonStyle(.borderless)
+            Toggle(isOn: $library.shuffle) { Text(verbatim: "Вперемішку") }
+        }
+    }
+
+    private static func tracks(_ n: Int) -> String {
+        let m10 = n % 10, m100 = n % 100
+        let w = m10 == 1 && m100 != 11 ? "трек" : (2...4).contains(m10) && !(12...14).contains(m100) ? "треки" : "треків"
+        return "\(n) \(w)"
     }
 }

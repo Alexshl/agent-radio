@@ -39,6 +39,14 @@ The setting «Режим відтворення» in «Рівні» chooses betw
 - `/stream` is not opened in this mode.
 - Server side: `docs/voice-channel.md`.
 
+Music from the phone («На телефоні» tab in the sources, two-channel mode only; in stream mode the tab shows a hint):
+
+- «Додати папку» opens the system folder picker (On My iPhone, iCloud Drive, Files); several folders can be added, swipe a row to remove it. Access is kept as security-scoped bookmarks in UserDefaults; each row shows its track count (mp3, m4a, aac, wav, flac, aif, scanned recursively).
+- Picking a folder plays its files on the device (shuffle by default, the «Вперемішку» switch turns it into path order) and sets the server source to silence, so the server streams no music. The choice is local to the device; if the station is switched to a real source elsewhere, the phone folder is dropped.
+- Title and artist come from the file tags, else from the file name. Next/previous work from the lock screen.
+- Audio longer than 20 minutes resumes from the saved position (per file, UserDefaults).
+- Voice, ducking, calls and the keep-alive work as before. Code: `AgentRadio/LocalMusic.swift`, the local branch in `MusicChannel`.
+
 Presence and «listening»:
 
 - The device counts as present while it polls. Presence ends at once when the mode is switched off, because the app sends `DELETE /api/app/voice/device`. If the app dies, presence ends 60 s after its last poll.

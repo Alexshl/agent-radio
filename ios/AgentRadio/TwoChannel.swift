@@ -128,8 +128,16 @@ final class MusicChannel {
     private var refreshTask: Task<Void, Never>?
     private var statusObserver: AnyCancellable?
     private var endObserver: NSObjectProtocol?
+    /// music from folders on the phone: /queue is not read while this is on
+    private(set) var isLocal = false
+    private var localRelease: (() -> Void)?
+    private var localToken = 0
+    private var localCurrent: (key: String, duration: Double)?
+    private var timeObserver: Any?
+    private let resume: ResumeStore
 
-    init(transport: @escaping () -> VoiceTransport?, log: @escaping (String) -> Void) {
+    init(resume: ResumeStore = ResumeStore(), transport: @escaping () -> VoiceTransport?, log: @escaping (String) -> Void) {
+        self.resume = resume
         self.transport = transport
         self.log = log
     }
@@ -142,6 +150,7 @@ final class MusicChannel {
     private(set) var userPaused = false
     func setUserPaused(_ on: Bool) {
         userPaused = on
+        if on { saveProgress() }
         if on { player?.pause() } else if !yielded { player?.play() }
         let c = MPNowPlayingInfoCenter.default()
         var np = c.nowPlayingInfo ?? [:]
@@ -183,9 +192,9 @@ final class MusicChannel {
         refreshTask?.cancel()
         refreshTask = nil
         generation += 1
+        endLocal()
         teardown()
-        player?.pause()
-        player = nil
+        releasePlayer()
         signature = ""
         fetchedAt = .distantPast
         info = nil
@@ -202,11 +211,13 @@ final class MusicChannel {
 
     /// the station's source or music switch changed
     func sourceChanged() {
+        guard !isLocal else { log("music: station source changed, phone music keeps playing"); return }
         log("music: station source changed, refetching /queue")
         Task { await refresh() }
     }
 
     func refresh() async {
+        guard !isLocal else { return }
         guard let t = transport() else { log("music: queue: not signed in"); return }
         do {
             let q = try await t.queue()
@@ -250,8 +261,7 @@ final class MusicChannel {
 
     private func applySilence() {
         tracks = []
-        player?.pause()
-        player = nil
+        releasePlayer()
         // keep a paused Now Playing entry, so play on the lock screen still reaches us and turns the music back on
         let c = MPNowPlayingInfoCenter.default()
         c.nowPlayingInfo = [MPMediaItemPropertyTitle: "agent-radio", MPNowPlayingInfoPropertyPlaybackRate: 0.0]
@@ -290,6 +300,7 @@ final class MusicChannel {
 
     private func playCurrent() {
         guard !tracks.isEmpty, pos < order.count else { return }
+        if isLocal { playLocalCurrent(); return }
         let t = tracks[order[pos]]
         guard let url = URL(string: t.url) else { log("music: track \(t.id) has a bad url"); advance(1); return }
         log("music: track start \(pos + 1)/\(order.count) id=\(t.id) \(t.title)")
@@ -324,6 +335,11 @@ final class MusicChannel {
             p.automaticallyWaitsToMinimizeStalling = true
             player = p
         }
+        if timeObserver == nil, let p = player {
+            timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.saveProgress() }
+            }
+        }
         player?.volume = volume
         player?.replaceCurrentItem(with: item)
         if !yielded && !userPaused { player?.play() }
@@ -333,6 +349,100 @@ final class MusicChannel {
         if let duration { np[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = np
         MPNowPlayingInfoCenter.default().playbackState = userPaused ? .paused : .playing
+    }
+
+    private func releasePlayer() {
+        if let o = timeObserver, let p = player { p.removeTimeObserver(o) }
+        timeObserver = nil
+        player?.pause()
+        player = nil
+    }
+
+    // MARK: Phone music
+
+    /// the next source is a phone folder: stops the server queue from taking over before the files are listed
+    func beginLocal() {
+        guard !isLocal else { return }
+        saveProgress()
+        isLocal = true
+        generation += 1
+        signature = "local"
+        info = nil
+        teardown()
+        releasePlayer()
+        tracks = []
+        onKind?(false)
+    }
+
+    /// plays the files of a phone folder; `release` ends the security-scoped access once the folder is left
+    func playLocal(files: [URL], shuffle: Bool, release: @escaping () -> Void) {
+        beginLocal()
+        localRelease?()
+        localRelease = release
+        generation += 1
+        failStreak = 0
+        self.shuffle = shuffle
+        tracks = files.map { QueueTrack(id: $0.path, title: LocalAudio.title($0), artist: nil, durationSec: nil, url: $0.absoluteString) }
+        order = []
+        pos = 0
+        log("music: phone folder n=\(files.count) \(shuffle ? "shuffle" : "sequential")")
+        guard !tracks.isEmpty else { applySilence(); onNote?("У папці немає аудіо"); return }
+        newPass()
+        onKind?(true)
+        playCurrent()
+    }
+
+    /// back to the server's queue
+    func stopLocal() {
+        guard isLocal else { return }
+        endLocal()
+        generation += 1
+        tracks = []
+        signature = ""
+        teardown()
+        releasePlayer()
+        onKind?(false)
+        Task { await refresh() }
+    }
+
+    private func endLocal() {
+        guard isLocal else { return }
+        saveProgress()
+        localToken += 1
+        localCurrent = nil
+        isLocal = false
+        localRelease?()
+        localRelease = nil
+    }
+
+    /// long audio (over 20 min) remembers where it was
+    func saveProgress() {
+        guard isLocal, let cur = localCurrent, let t = player?.currentTime().seconds, t.isFinite else { return }
+        resume.save(position: t, duration: cur.duration, for: cur.key)
+    }
+
+    private func playLocalCurrent() {
+        guard pos < order.count, let url = URL(string: tracks[order[pos]].url) else { return }
+        saveProgress()
+        localCurrent = nil
+        localToken += 1
+        let token = localToken
+        let fallback = LocalAudio.title(url)
+        onNote?(fallback)
+        log("music: phone track start \(pos + 1)/\(order.count) \(fallback)")
+        Task {
+            let meta = await LocalMeta.load(url)
+            guard token == localToken, isLocal else { return }
+            let duration = meta.duration ?? 0
+            let start = resume.position(for: url.path, duration: duration)
+            play(url: url, title: meta.title ?? fallback, artist: meta.artist, duration: meta.duration)
+            localCurrent = (url.path, duration)
+            if start > 0 {
+                log("music: resuming from \(Int(start)) s")
+                player?.seek(to: CMTime(seconds: start, preferredTimescale: 600), completionHandler: { _ in })
+            }
+            onNote?("\(meta.artist.map { "\($0) — " } ?? "")\(meta.title ?? fallback)")
+        }
     }
 
     private func itemEnded(_ item: AVPlayerItem) {
