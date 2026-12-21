@@ -37,6 +37,23 @@ final class TwoChannelPlayer: ObservableObject {
     }
 
     private static let duckVolume: Float = 0.25
+    /// the «Рівні» sliders, applied on the device: linear gains scaled so the louder of the two is 1 (players cannot go above 1)
+    var cancellablesForApp = Set<AnyCancellable>()
+    private(set) var musicBase: Float = 1
+    private(set) var voiceBase: Float = 1
+    static func bases(musicDb: Double, voiceDb: Double) -> (music: Float, voice: Float) {
+        let m = pow(10, musicDb / 20), v = pow(10, voiceDb / 20)
+        let top = max(m, v, 1)
+        return (Float(m / top), Float(v / top))
+    }
+    func setLevels(musicDb: Double, voiceDb: Double) {
+        let b = Self.bases(musicDb: musicDb, voiceDb: voiceDb)
+        guard b.music != musicBase || b.voice != voiceBase else { return }
+        musicBase = b.music; voiceBase = b.voice
+        voicePlayback?.volume = voiceBase
+        if !speaking { musicChannel?.setVolume(musicBase) }
+        log(String(format: "levels music=%.2f voice=%.2f", musicBase, voiceBase))
+    }
 
     private let radio: RadioPlayer
     private let api: () -> Api?
@@ -96,7 +113,7 @@ final class TwoChannelPlayer: ObservableObject {
             guard let self else { return }
             self.speaking = true
             self.configureSession(duck: true)
-            self.musicChannel?.setVolume(Self.duckVolume)
+            self.musicChannel?.setVolume(self.musicBase * Self.duckVolume)
             self.log("music ducked to \(Self.duckVolume)")
         }
         playback.didSpeak = { [weak self] in
@@ -104,10 +121,12 @@ final class TwoChannelPlayer: ObservableObject {
             self.speaking = false
             self.endDuck()
         }
+        playback.volume = voiceBase
         voicePlayback = playback
 
         let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)
         voiceChannel = voice
+        music.setVolume(musicBase)
         music.start()
         voice.start()
         configureSession(duck: false)
@@ -199,12 +218,12 @@ final class TwoChannelPlayer: ObservableObject {
     private func endDuck() {
         if let music = musicChannel, music.isPlaying {
             // our own music: duck by volume, keep the session active so it keeps playing
-            music.setVolume(1)
+            music.setVolume(musicBase)
             log("music volume back to 1")
             if isActive { configureSession(duck: false) }
             return
         }
-        musicChannel?.setVolume(1)
+        musicChannel?.setVolume(musicBase)
         // give the other audio its volume back
         silent?.pause()
         do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false) after speech", error) }

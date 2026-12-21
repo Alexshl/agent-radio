@@ -147,4 +147,13 @@ final class TwoChannelTests: XCTestCase {
         d.set("garbage", forKey: "playback-mode")
         XCTAssertEqual(PlaybackMode.load(d), .stream)
     }
+
+    @MainActor func testLevelBasesKeepTheLouderAtOne() {
+        let flat = TwoChannelPlayer.bases(musicDb: 0, voiceDb: 0)
+        XCTAssertEqual(flat.music, 1, accuracy: 0.001); XCTAssertEqual(flat.voice, 1, accuracy: 0.001)
+        let quiet = TwoChannelPlayer.bases(musicDb: -20, voiceDb: 0)
+        XCTAssertEqual(quiet.music, 0.1, accuracy: 0.001); XCTAssertEqual(quiet.voice, 1, accuracy: 0.001)
+        let loudVoice = TwoChannelPlayer.bases(musicDb: 0, voiceDb: 6)
+        XCTAssertEqual(loudVoice.voice, 1, accuracy: 0.001); XCTAssertEqual(loudVoice.music, 0.501, accuracy: 0.01)
+    }
 }

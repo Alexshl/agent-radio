@@ -572,6 +572,8 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     /// the music is ducked here and the session set up
     var willSpeak: () -> Void = {}
     var didSpeak: () -> Void = {}
+    /// the «Голос» slider, 0...1
+    var volume: Float = 1 { didSet { audio?.volume = volume } }
     private var audio: AVAudioPlayer?
     private let synth = AVSpeechSynthesizer()
     private var finish: CheckedContinuation<Bool, Never>?
@@ -600,6 +602,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         let once: @MainActor () -> Void = { if !sent { sent = true; started() } }
         if let clip {
             clip.delegate = self
+            clip.volume = volume
             audio = clip
             log("voice: playing server clip \(m.id.prefix(8)) \(String(format: "%.1f", clip.duration)) s")
             let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
@@ -613,6 +616,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
             log("voice: FALLBACK on-device speech \(m.id.prefix(8))")
         }
         let u = AVSpeechUtterance(string: m.text)
+        u.volume = volume
         u.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first ?? "en-US")
         onSpeechStart = once
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in

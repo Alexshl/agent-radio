@@ -21,6 +21,8 @@ struct AgentRadioApp: App {
         vr.api = { [weak store] in store?.currentApi }
         let two = TwoChannelPlayer(radio: player, api: { [weak store] in store?.currentApi })
         two.observeSource(store.$radio.map { r in r.map { "\($0.station.source)|\($0.station.musicOn.map(String.init) ?? "-")" } }.eraseToAnyPublisher())
+        // the «Рівні» sliders also drive the two channels on the device (the server mix only covers /stream)
+        store.$radio.compactMap { $0?.station }.sink { [weak two] s in two?.setLevels(musicDb: s.musicGainDb, voiceDb: s.voiceGainDb) }.store(in: &two.cancellablesForApp)
         _twoChannel = StateObject(wrappedValue: two)
         // recording a voice reply pauses whatever plays (the stream or the two channels) and resumes it after
         vr.pauseRadio = { [weak player, weak two] in
