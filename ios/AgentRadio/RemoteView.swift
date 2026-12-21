@@ -207,6 +207,12 @@ private struct NowSection: View {
                     Text(verbatim: (twoChannel.isActive ? twoChannel.note : nil) ?? store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
                     LiveState()
+                    if twoChannel.isActive, twoChannel.musicPaused {
+                        Button { twoChannel.resumeMusic() } label: {
+                            Label { Text(verbatim: "Музика на паузі на цьому пристрої · грати") } icon: { Image(systemName: "play.circle") }
+                        }
+                        .font(.caption).buttonStyle(.borderless)
+                    }
                     if !TwoChannelPlayer.keepAlive, twoChannel.isActive, !twoChannel.musicAudible {
                         Text(verbatim: "Музика не грає — у фоні голос не звучатиме, тримайте застосунок відкритим")
                             .font(.caption).foregroundStyle(.orange)

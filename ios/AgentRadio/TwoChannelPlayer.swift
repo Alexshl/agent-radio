@@ -130,6 +130,7 @@ final class TwoChannelPlayer: ObservableObject {
     }
 
     func stop() {
+        musicPaused = false
         guard isActive else { return }
         isActive = false
         otherAudioTask?.cancel()
@@ -156,14 +157,17 @@ final class TwoChannelPlayer: ObservableObject {
     /// the station's source or music switch changed
     func sourceChanged() { musicChannel?.sourceChanged() }
 
-    /// set by the app: turns the station's «Музика» switch on or off
-    var setMusicSwitch: ((Bool) -> Void)?
+    /// our music is paused on this device only (lock screen, headset, headphones out); the voice goes on
+    @Published private(set) var musicPaused = false
+    func resumeMusic() {
+        voiceChannel?.release("play in the app")
+        musicChannel?.setUserPaused(false)
+        musicPaused = false
+    }
 
     func observeSource(_ changes: AnyPublisher<String?, Never>) {
         changes.removeDuplicates().dropFirst().sink { [weak self] key in
             guard let self else { return }
-            // music switched back on (in the app or on the web): a pause from the lock screen no longer holds it
-            if key?.hasSuffix("|true") == true { self.musicChannel?.setUserPaused(false) }
             self.sourceChanged()
         }.store(in: &cancellables)
     }
@@ -266,6 +270,7 @@ final class TwoChannelPlayer: ObservableObject {
             voiceChannel?.hold("route lost")
             if speaking { voicePlayback?.cancel() }
             musicChannel?.setUserPaused(true)
+            musicPaused = true
         } else if reason == .newDeviceAvailable {
             voiceChannel?.release("new output")
         }
@@ -301,13 +306,13 @@ final class TwoChannelPlayer: ObservableObject {
                     switch name {
                     case "play":
                         self.voiceChannel?.release("play pressed")
-                        m.setUserPaused(false); self.setMusicSwitch?(true)
+                        m.setUserPaused(false); self.musicPaused = false
                     // the system may keep sending pause for the headset press; pause while paused means resume
                     case "pause", "togglePlayPause":
                         // pause only what is audible now; pause on silent music (switch off, paused) means resume
                         let pause = m.isPlaying && !m.userPaused
                         if !pause { self.voiceChannel?.release("play pressed") }
-                        m.setUserPaused(pause); self.setMusicSwitch?(!pause)
+                        m.setUserPaused(pause); self.musicPaused = pause
                     case "nextTrack": m.next()
                     default: m.previous()
                     }
