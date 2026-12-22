@@ -524,13 +524,14 @@ describe('mixed: stream listener and a device', () => {
 describe('per-device bookkeeping', () => {
   it('a message queued behind another one the device plays does not time out', async () => {
     const { t, token, cookie } = await world({ listeners: 0 })
+    t.media.probe.mockResolvedValue({ durationSec: 200, hasAudio: true })
     await poll(t, cookie, 'd1')
     const a = (await (await say(t, token, 'a')).json()) as { id: string }
     advance(10)
     const b = (await (await say(t, token, 'b')).json()) as { id: string }
     expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([a.id, b.id])
     await state(t, cookie, a.id, 'd1', 'started')
-    // a long clip (unknown length: 5 min cap): b waits well beyond the start timeout
+    // a long clip (200 s, its real length is stored): b waits well beyond the start timeout
     for (let i = 0; i < 4; i++) {
       advance(START_TIMEOUT_MS)
       await poll(t, cookie, 'd1')
@@ -693,6 +694,18 @@ describe('queue edge cases', () => {
   })
 })
 
+describe('length of a voice clip', () => {
+  it('the real length of the clip is stored; an unreadable one stays unknown', async () => {
+    const { t, token } = await world({ listeners: 1 })
+    t.media.probe.mockResolvedValueOnce({ durationSec: 41.2, hasAudio: true })
+    const a = (await (await say(t, token)).json()) as { id: string }
+    expect(rowOf(t, a.id)?.durationSec).toBe(42)
+    t.media.probe.mockRejectedValueOnce(new Error('no ffprobe'))
+    const b = (await (await say(t, token)).json()) as { id: string }
+    expect(rowOf(t, b.id)?.durationSec).toBeNull()
+  })
+})
+
 describe('admin listener counts', () => {
   it('/users, /server and /presets count the present devices like everywhere else', async () => {
     const { t, cookie, user } = await world({ listeners: 0 })
@@ -701,10 +714,15 @@ describe('admin listener counts', () => {
     await t.db.$client.prepare("update users set role = 'admin'").run()
     await poll(t, cookie, 'd1')
     await poll(t, cookie, 'd2')
-    const get = async (path: string) => (await (await t.req(`/api/admin${path}`, { cookie })).json()) as Record<string, any>
-    expect((await get('/users')).users[0].listeners).toBe(2)
+    const get = async (path: string) =>
+      (await (await t.req(`/api/admin${path}`, { cookie })).json()) as {
+        users: { listeners: number }[]
+        presets: { listeners: number }[]
+        listeners: number
+      }
+    expect((await get('/users')).users[0]?.listeners).toBe(2)
     expect((await get('/server')).listeners).toBe(2)
-    expect((await get('/presets')).presets[0].listeners).toBe(2)
+    expect((await get('/presets')).presets[0]?.listeners).toBe(2)
   })
 })
 

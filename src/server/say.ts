@@ -53,6 +53,16 @@ export async function speechOfMessage(
   return spokenText(user, m.session, spoken ?? m.text)
 }
 
+// The real length of a voice clip (so a long speech is not marked aired too early); null when it cannot be read.
+export async function clipSeconds(deps: Pick<FullDeps, 'media'>, clip: string): Promise<number | null> {
+  try {
+    const d = (await deps.media.probe(clip)).durationSec
+    return d > 0 ? Math.ceil(d) : null
+  } catch {
+    return null
+  }
+}
+
 export function checkHourlyLimit(deps: FullDeps, userId: string) {
   const limit = getSetting(deps.db, 'messageLimitPerHour')
   if (!limit || limit <= 0) return
@@ -124,7 +134,7 @@ export async function airMessage(
       rate: user.speechRate,
       userId: user.id,
     })
-    return { clip, spoken: translated }
+    return { clip, spoken: translated, durationSec: await clipSeconds(deps, clip) }
   })()
   // a failed synthesis hands the turn on at once (otherwise it is released after the delivery)
   synth.catch(release)
@@ -134,6 +144,7 @@ export async function airMessage(
   })
   let clip: string
   let spoken: string | null
+  let durationSec: number | null
   try {
     const first = await Promise.race([synth, slow])
     clearTimeout(timer)
@@ -147,6 +158,7 @@ export async function airMessage(
     }
     clip = first.clip
     spoken = first.spoken
+    durationSec = first.durationSec
   } catch (e) {
     clearTimeout(timer)
     console.error('say failed:', e instanceof Error ? e.message : e)
@@ -158,7 +170,7 @@ export async function airMessage(
     throw new HttpError(502, 'tts_failed', 'Could not synthesize or play the message')
   }
   db.insert(messages)
-    .values({ ...base, status: 'waiting', clipPath: clip, spokenText: spoken, clipCreatedAt: nowIso() })
+    .values({ ...base, status: 'waiting', clipPath: clip, spokenText: spoken, durationSec, clipCreatedAt: nowIso() })
     .run()
   emitLive(user.id, 'messages')
   try {
@@ -174,11 +186,16 @@ export async function airMessage(
 }
 
 // The clip of a queued message is ready (or failed): air it when somebody listens (or hold it for a reconnecting listener).
-async function finishQueued(deps: FullDeps, id: string, stationId: string, synth: Promise<{ clip: string; spoken: string | null }>) {
+async function finishQueued(
+  deps: FullDeps,
+  id: string,
+  stationId: string,
+  synth: Promise<{ clip: string; spoken: string | null; durationSec: number | null }>,
+) {
   const { db, delivery } = deps
   try {
-    const { clip, spoken } = await synth
-    patchMessage(db, id, { status: 'waiting', clipPath: clip, spokenText: spoken, clipCreatedAt: nowIso() })
+    const { clip, spoken, durationSec } = await synth
+    patchMessage(db, id, { status: 'waiting', clipPath: clip, spokenText: spoken, durationSec, clipCreatedAt: nowIso() })
     await delivery.offer(id, stationId)
   } catch (e) {
     console.error('queued say failed:', e instanceof Error ? e.message : e)

@@ -28,7 +28,7 @@ import { announceText } from '../routing/phrases'
 import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
-import { airMessage, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
+import { airMessage, clipSeconds, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
 import { skipNext, skipPrevious } from '../skip'
 import { changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
@@ -568,7 +568,10 @@ export function appRoutes(deps: FullDeps) {
         rate: user.speechRate,
         userId: user.id,
       })
-      db.update(messages).set({ clipPath: clip, clipCreatedAt: nowIso() }).where(eq(messages.id, m.id)).run()
+      db.update(messages)
+        .set({ clipPath: clip, clipCreatedAt: nowIso(), durationSec: m.durationSec ?? (await clipSeconds(deps, clip)) })
+        .where(eq(messages.id, m.id))
+        .run()
       emitLive(user.id, 'messages')
     } catch (e) {
       console.error('synthesize failed:', e instanceof Error ? e.message : e)

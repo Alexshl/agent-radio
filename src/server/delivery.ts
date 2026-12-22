@@ -80,8 +80,11 @@ export function patchIf(db: Db, row: MessageRow, v: Partial<typeof messages.$inf
   return r.changes > 0
 }
 
-// bound of "the device is still busy with an earlier message": its length plus a minute, 5 minutes when the length is unknown
-const busyMs = (m: MessageRow) => ((m.durationSec ?? 300) + 60) * 1000
+// the length assumed for a clip whose length is unknown (a voice clip the probe could not read, an old row)
+export const UNKNOWN_CLIP_SEC = 120
+
+// bound of "the device is still busy with an earlier message": its length plus a minute
+const busyMs = (m: MessageRow) => ((m.durationSec ?? UNKNOWN_CLIP_SEC) + 60) * 1000
 
 export class Delivery {
   private busy = false
@@ -216,7 +219,7 @@ export class Delivery {
     if (m.status === 'playing') {
       // no "played" report: after the clip's length plus a minute it has surely finished
       const started = m.startedAt ?? now
-      const limit = ((m.durationSec ?? 120) + 60) * 1000
+      const limit = ((m.durationSec ?? UNKNOWN_CLIP_SEC) + 60) * 1000
       if (now - started > limit) set({ status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
       return
     }
@@ -336,7 +339,7 @@ export class Delivery {
           const started = Math.round(s.started * 1000)
           airing.begin(stationId, m.id, started)
           // the engine never reported the end (a lost event): after the clip's length plus a minute it has surely finished
-          const limit = ((m.durationSec ?? 120) + 60) * 1000
+          const limit = ((m.durationSec ?? UNKNOWN_CLIP_SEC) + 60) * 1000
           if (now - started > limit) {
             airing.end(stationId, m.id)
             patchMessage(db, m.id, { status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
