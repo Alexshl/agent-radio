@@ -15,9 +15,8 @@ import { skipNext, skipPrevious } from '../skip'
 import { onAirNow } from '../on-air'
 import { changeSource } from '../source'
 import { type StationSource, parseSource, stationOfUser, userById } from '../stations'
-import type { users } from '../db/schema'
+import type { UserRow } from '../lib/auth'
 
-type UserRow = typeof users.$inferSelect
 type Env = { Variables: { cuser: UserRow } }
 
 const NO_STORE = { 'Cache-Control': 'no-store' }

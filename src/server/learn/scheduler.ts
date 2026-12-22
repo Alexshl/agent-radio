@@ -17,6 +17,7 @@ import { getPlaylist } from '../playlists'
 import { type StationRow, parseSource, stationOfUser, withStationLock } from '../stations'
 import type { SongPreparer } from './prepare'
 import { LEARN_EVERY, type LearnPlayRow, OPEN_STATUSES, closeOpenPlays, skipFlags } from './plays'
+import type { UserRow } from '../lib/auth'
 
 // the engine forgets a clip it never heard of (restart): queue again after this
 const LOST_AFTER_MS = 3_000
@@ -26,7 +27,6 @@ const RETRY_WINDOW_MS = 10 * 60_000
 const MAX_ATTEMPTS = 3
 const INTRO_TIMEOUT_MS = 25_000
 
-type UserRow = typeof users.$inferSelect
 type Part = Pick<FullDeps, 'db' | 'config' | 'engine' | 'tts'> & Partial<Pick<FullDeps, 'listeners'>>
 interface Track {
   id: string

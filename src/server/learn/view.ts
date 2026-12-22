@@ -2,11 +2,10 @@
 // and the card of one song. Everything is scoped to the signed-in user: the shared lyrics / notes cache is reached only through their own plays.
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { learnPlays, learnSongPrefs, playlistTracks, songLyrics, songNotes, stations, tracks, type users } from '../db/schema'
+import { learnPlays, learnSongPrefs, playlistTracks, songLyrics, songNotes, stations, tracks } from '../db/schema'
 import { parseSource } from '../stations'
 import { plainLines } from './lrc'
-
-type UserRow = typeof users.$inferSelect
+import type { UserRow } from '../lib/auth'
 
 export interface LyricLine {
   ms: number | null

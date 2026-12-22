@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, statSync, utimesSync } f
 import { dirname, join } from 'node:path'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
-import { messages, type users } from './db/schema'
+import { messages } from './db/schema'
 import type { FullDeps } from './deps'
 import { HttpError, badRequest, notFound } from './lib/http'
 import { newId, nowIso } from './lib/ids'
@@ -15,8 +15,8 @@ import { emitLive } from './live'
 import { REPLAY_NOTE, ROUTING_NOTE, clipSeconds, speechOfMessage } from './say'
 import type { StationRow } from './stations'
 import { assertDiskFree } from './uploads'
+import type { UserRow } from './lib/auth'
 
-type UserRow = typeof users.$inferSelect
 type MessageRow = typeof messages.$inferSelect
 
 export const MAX_REPLAY = 3

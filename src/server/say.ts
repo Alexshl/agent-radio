@@ -2,15 +2,14 @@
 import { and, eq, gte, isNull, ne, or, sql } from 'drizzle-orm'
 import { patchMessage } from './delivery'
 import type { FullDeps } from './deps'
-import { messages, type users } from './db/schema'
+import { messages } from './db/schema'
 import { HttpError } from './lib/http'
 import { newId, nowIso } from './lib/ids'
 import { getSetting } from './lib/settings'
 import { emitLive } from './live'
 import type { StationRow } from './stations'
 import { translateForSpeech } from './translate'
-
-type UserRow = typeof users.$inferSelect
+import type { UserRow } from './lib/auth'
 
 // a message that was put on air again from the history (Пульт): hidden from "last messages", not counted into the hourly limit
 export const REPLAY_NOTE = 'replay'
