@@ -15,27 +15,59 @@
 #   tts      app's /internal/tts-test          a real synthesis (at most once per WATCHDOG_TTS_EVERY seconds, default 3600)
 #   llm      app's /internal/llm-check         the AI provider still accepts the saved key (free request, once per WATCHDOG_LLM_EVERY seconds,
 #            default 600); nothing to restart, only an alert, repeated at most every 12 hours
+# A check that fails is run again on the next pass (the voice and AI-key checks too: their "once per N seconds" pace only applies after a pass).
+# Alerting comes first, then healing: the alert is sent BEFORE the restart, so a slow restart cannot make systemd kill the pass before the alert.
 # Healing: `docker compose -p <project> restart <service>` (front -> front, app -> app, engine -> liquidsoap or app, stream -> liquidsoap, then
 # icecast, then front on repeated failure, tts -> app), at most once per 5 minutes per problem.
-# Alerting: WATCHDOG_ALERT_CMD (a shell command; the text is in $WATCHDOG_MESSAGE and in $1) after the problem is down, a "recovered" message when
-# it clears, at most one alert per problem per 30 minutes.
+# Alerting: WATCHDOG_ALERT_CMD (a shell command; the text is in $WATCHDOG_MESSAGE and in $1) after the problem is down, repeated at most every
+# 30 minutes while it lasts; a "recovered" message when it clears (only if the problem was announced). A failed alert command is not counted as
+# sent: it is tried again on the next pass. Flapping: a new problem within 30 minutes of the last alert waits until that alert is 5 minutes old
+# and may be announced once more in that window, so recovery + new failure costs at most one extra alert.
 #
 # Environment:
 #   WATCHDOG_REPO         checkout that holds compose.yaml (and .env) of the stack      (default: the checkout this script is in)
 #   WATCHDOG_PROJECT      compose project                                               (default: agent-radio)
 #   WATCHDOG_ENV_FILE     compose --env-file                                            (default: <repo>/.env)
-#   WATCHDOG_BASE_URL     the front as seen from the host                               (default: http://127.0.0.1:<PORT from the env file or 8790>)
+#   WATCHDOG_BASE_URL     the front as seen from the host                               (default: http://<host>:<PORT from the env file or 8790>, host = 127.0.0.1)
 #   WATCHDOG_STREAM_URL   a full listen URL (with token) to probe                       (default: read from the stack's database)
 #   WATCHDOG_ALERT_CMD    e.g. 'curl -s -d "$WATCHDOG_MESSAGE" https://ntfy.sh/my-topic'
+#   NO_TARGET=1           ignore <main checkout>/.deploy/target (a remote Docker); on the Docker host itself there is no such file anyway
 #   WATCHDOG_STATE_DIR    counters                                                      (default: ~/.local/state/agent-radio-watchdog/<project>)
 #   WATCHDOG_LAG_MAX      "Latency is too high" lines per 2 minutes that count as a failure (default 20)
 #   WATCHDOG_RATE_PCT     minimum stream rate, % of the real-time byte rate (default 85)
-#   WATCHDOG_FAILS, WATCHDOG_TTS_EVERY, WATCHDOG_LLM_EVERY, WATCHDOG_ALERT_EVERY (1800), WATCHDOG_HEAL_EVERY (300)
+#   WATCHDOG_FAILS, WATCHDOG_TTS_EVERY, WATCHDOG_LLM_EVERY, WATCHDOG_ALERT_EVERY (1800), WATCHDOG_HEAL_EVERY (300), WATCHDOG_FLAP_MIN (300)
 # Flags:
 #   --dry-run              run the real checks, but restart nothing and run no alert command (it prints what it would do)
 #   --simulate a=fail,b=ok replace the real checks (names above) by these results, for testing the logic; restarts are printed, alerts are real
-#   --test-alert           send one test alert through WATCHDOG_ALERT_CMD and exit
+#   --test-alert           send one test alert through WATCHDOG_ALERT_CMD and exit (non-zero when there is no command or it failed)
+#   --env-file <file>      first load KEY=VALUE lines (the format of the systemd EnvironmentFile, WATCHDOG_* keys only) from this file:
+#                          scripts/watchdog.sh --env-file ~/.config/agent-radio/watchdog.env --test-alert
 set -uo pipefail
+
+# the env file has to be read before the defaults below are computed
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [ "${args[$i]}" = --env-file ]; then
+    envf=${args[$((i + 1))]:-}
+    [ -r "$envf" ] || {
+      echo "watchdog: cannot read the env file '$envf'" >&2
+      exit 2
+    }
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in
+        WATCHDOG_*=*)
+          val=${line#*=}
+          case $val in
+            \"*\") val=${val#\"}; val=${val%\"} ;;
+            \'*\') val=${val#\'}; val=${val%\'} ;;
+          esac
+          export "${line%%=*}=$val"
+          ;;
+      esac
+    done <"$envf"
+  fi
+done
+unset args i envf line val
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 REPO=${WATCHDOG_REPO:-$HERE}
@@ -50,7 +82,18 @@ STATE=${WATCHDOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-radio-wa
 ALERT_CMD=${WATCHDOG_ALERT_CMD:-}
 LAG_MAX=${WATCHDOG_LAG_MAX:-20}
 RATE_PCT=${WATCHDOG_RATE_PCT:-85}
+FLAP_MIN=${WATCHDOG_FLAP_MIN:-300}
 NOW=${WATCHDOG_NOW:-$(date +%s)}
+
+[ -r "$HERE/scripts/lib.sh" ] || {
+  echo "watchdog: $HERE/scripts/lib.sh is missing: update the checkout this script runs from (git pull)" >&2
+  exit 2
+}
+PROJECT=$PROJECT ENV_FILE=$ENV_FILE COMPOSE_PATH=$REPO/compose.yaml
+# shellcheck source=scripts/lib.sh
+. "$HERE/scripts/lib.sh"
+MAIN=$(HERE=$REPO main_checkout)
+load_target "$MAIN/.deploy"
 
 DRY=0
 SIM=""
@@ -63,6 +106,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --test-alert) TEST_ALERT=1 ;;
+    --env-file) shift ;; # already read above
     *)
       echo "watchdog: unknown option $1" >&2
       exit 2
@@ -85,11 +129,19 @@ alert() { # <text>
     return 0
   fi
   log "ALERT: $msg"
-  WATCHDOG_MESSAGE=$msg timeout 30 sh -c "$ALERT_CMD" watchdog "$msg" >/dev/null 2>&1 || log 'the alert command failed'
+  # returns non-zero when the command failed: the caller must not count the alert as sent
+  WATCHDOG_MESSAGE=$msg timeout 20 sh -c "$ALERT_CMD" watchdog "$msg" >/dev/null 2>&1 || {
+    log 'the alert command failed'
+    return 1
+  }
 }
 
 if [ $TEST_ALERT = 1 ]; then
-  alert 'test alert: the watchdog can reach you'
+  if [ -z "$ALERT_CMD" ]; then
+    echo 'watchdog: WATCHDOG_ALERT_CMD is not set, so no alert can be sent. Put it into the watchdog env file and run: scripts/watchdog.sh --env-file <that file> --test-alert' >&2
+    exit 1
+  fi
+  alert 'test alert: the watchdog can reach you' || exit 1
   exit 0
 fi
 
@@ -99,14 +151,11 @@ flock -n 9 || {
   exit 0
 }
 
-dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$REPO/compose.yaml" "$@"; }
-app_node() { timeout 40 docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$REPO/compose.yaml" exec -T app node --input-type=module -e "$1"; }
-
 PORT=$(sed -n 's/^PORT=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
 BITRATE=$(sed -n 's/^STREAM_BITRATE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | tr -dc '0-9')
 BITRATE=${BITRATE:-192}
 MIN_RATE=$((BITRATE * 125 * RATE_PCT / 100)) # bytes per second
-BASE=${WATCHDOG_BASE_URL:-http://127.0.0.1:${PORT:-8790}}
+BASE=${WATCHDOG_BASE_URL:-http://$HOSTADDR:${PORT:-8790}}
 
 # ---- the checks: each prints a reason on failure and returns non-zero
 check_front() { curl -fsS -m 5 -o /dev/null "$BASE/__front/healthz" 2>&1; }
@@ -116,7 +165,7 @@ check_engine() {
 }
 check_lag() {
   local n
-  n=$(timeout 15 docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$REPO/compose.yaml" logs --no-log-prefix --since 2m liquidsoap 2>&1 | grep -c 'Latency is too high') || true
+  n=$(dc_timeout 15 logs --no-log-prefix --since 2m liquidsoap 2>&1 | grep -c 'Latency is too high') || true
   [ "${n:-0}" -le "$LAG_MAX" ] || {
     echo "liquidsoap logged 'Latency is too high' $n times in 2 min (limit $LAG_MAX): the engine does not keep real time"
     return 1
@@ -125,12 +174,21 @@ check_lag() {
 check_stream() {
   local url=${WATCHDOG_STREAM_URL:-} lo
   if [ -z "$url" ]; then
+    # a database that cannot be read is a failure, not "no stations"
+    local rc_db=0 err_file
+    err_file=$(mktemp "$STATE/db.XXXXXX")
     url=$(app_node "
 import Database from 'better-sqlite3'
 const db = new Database((process.env.DATA_DIR ?? '/data') + '/radio.db', { readonly: true })
 const s = db.prepare('select id, listen_token as t from stations limit 1').get()
 if (s) console.log('$BASE/stream/' + s.id + '.mp3?k=' + s.t)
-" 2>/dev/null)
+" 2>"$err_file") || rc_db=$?
+    if [ $rc_db -ne 0 ]; then
+      echo "could not read the stations from the database (exit $rc_db): $(tr '\n' ' ' <"$err_file" | cut -c1-200)"
+      rm -f "$err_file"
+      return 1
+    fi
+    rm -f "$err_file"
   fi
   [ -n "$url" ] || return 0 # no station yet: nothing to probe
   # the light mount: /stream/<id>.mp3?k=T -> /stream/<id>-lo.aac?k=T (any bytes will do, it is not MP3)
@@ -172,30 +230,57 @@ sim_result() { # <name> -> ok | fail | "" (not simulated)
 get() { cat "$STATE/$1.$2" 2>/dev/null || echo "${3:-0}"; }
 put() { printf '%s\n' "$3" >"$STATE/$1.$2"; }
 
-heal() { # <problem> <service...>: restart the service chosen by how many times it was tried already
+heal_plan() { # <problem> <service...>: choose the service by how many times it was tried, count the try; sets HEALED (empty = nothing to do now)
   local p=$1
   shift
+  HEALED=""
   [ $# -gt 0 ] || return 0 # nothing to restart for this problem
   local tries
   tries=$(get "$p" heals)
   local svcs=("$@")
   local idx=$((tries < ${#svcs[@]} ? tries : ${#svcs[@]} - 1))
-  local svc=${svcs[$idx]}
   if [ $((NOW - $(get "$p" healed_at))) -lt "$HEAL_EVERY" ]; then
     return 0
   fi
   put "$p" healed_at "$NOW"
   put "$p" heals $((tries + 1))
-  HEALED="$svc"
+  HEALED=${svcs[$idx]}
+}
+
+heal_do() { # <problem>: restart HEALED (after the alert)
+  [ -n "$HEALED" ] || return 0
   if [ $DRY = 1 ] || [ -n "$SIM" ]; then
-    log "dry run, would run: docker compose -p $PROJECT restart $svc"
+    log "dry run, would run: docker compose -p $PROJECT restart $HEALED"
   else
-    log "healing $p: docker compose -p $PROJECT restart $svc"
-    dc restart "$svc" >/dev/null 2>&1 || log "restart of $svc failed"
+    log "healing $1: docker compose -p $PROJECT restart $HEALED"
+    dc restart "$HEALED" >/dev/null 2>&1 || log "restart of $HEALED failed"
   fi
 }
 
-# one problem: run its check, keep the counters, heal, alert
+# the problem alert: once per episode, then every ALERT_EVERY while it lasts; a new episode within ALERT_EVERY of the last alert waits FLAP_MIN
+# and gets at most one extra alert in that window (flapping). Only a delivered alert is recorded.
+alert_problem() { # <name> <text>
+  local name=$1 text=$2 last since extras due=0
+  last=$(get "$name" sent_at)
+  since=$((NOW - last))
+  extras=$(get "$name" extras)
+  if [ -f "$STATE/$name.alerted_at" ]; then
+    [ $((NOW - $(get "$name" alerted_at))) -ge "$ALERT_EVERY" ] && due=1
+  elif [ "$since" -ge "$ALERT_EVERY" ]; then
+    due=1
+    extras=0
+  elif [ "$extras" -lt 1 ] && [ "$since" -ge "$FLAP_MIN" ]; then
+    due=1
+    extras=$((extras + 1))
+  fi
+  [ $due = 1 ] || return 0
+  alert "$text" || return 0
+  put "$name" alerted_at "$NOW"
+  put "$name" sent_at "$NOW"
+  put "$name" extras "$extras"
+}
+
+# one problem: run its check, keep the counters, alert, then heal
 HEALED=""
 run_check() { # <name> <check fn> <heal services...>
   local name=$1 fn=$2
@@ -216,8 +301,11 @@ run_check() { # <name> <check fn> <heal services...>
   fi
   if [ $rc -eq 0 ]; then
     if [ -f "$STATE/$name.down" ]; then
-      alert "RECOVERED: $name is healthy again"
-      rm -f "$STATE/$name.down"
+      # announced problems only; the next episode starts with a clean alert state (sent_at / extras keep the flapping guard)
+      if [ -f "$STATE/$name.alerted_at" ]; then
+        alert "RECOVERED: $name is healthy again" || true
+      fi
+      rm -f "$STATE/$name.down" "$STATE/$name.alerted_at"
     fi
     put "$name" fails 0
     put "$name" heals 0
@@ -228,13 +316,10 @@ run_check() { # <name> <check fn> <heal services...>
   put "$name" fails "$fails"
   log "$name check failed ($fails/$FAILS_NEEDED): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
   [ "$fails" -lt "$FAILS_NEEDED" ] && return 1
-  HEALED=""
-  heal "$name" "$@"
   touch "$STATE/$name.down"
-  if [ $((NOW - $(get "$name" alerted_at))) -ge "$ALERT_EVERY" ]; then
-    put "$name" alerted_at "$NOW"
-    alert "PROBLEM: $name failed $fails times in a row${HEALED:+; restarted $HEALED}. Last: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
-  fi
+  heal_plan "$name" "$@"
+  alert_problem "$name" "PROBLEM: $name failed $fails times in a row${HEALED:+; restarting $HEALED}. Last: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+  heal_do "$name"
   return 1
 }
 
@@ -254,13 +339,12 @@ fi
 # the voice test is expensive: once an hour (or when forced by a simulation)
 last_tts=$(get tts checked_at)
 if [ -n "$(sim_result tts)" ] || [ $((NOW - last_tts)) -ge "$TTS_EVERY" ]; then
-  put tts checked_at "$NOW"
-  run_check tts check_tts app || status=1
+  # the time is recorded only after a pass: a failing voice check is run again on the next pass
+  if run_check tts check_tts app; then put tts checked_at "$NOW"; else status=1; fi
 fi
 # the key of the AI model: only when the app answers, its own pace
 if [ -n "$(sim_result llm)" ] || { [ $status -eq 0 ] && [ $((NOW - $(get llm checked_at))) -ge "$LLM_EVERY" ]; }; then
-  put llm checked_at "$NOW"
-  ALERT_EVERY=43200 run_check llm check_llm || status=1
+  if ALERT_EVERY=43200 run_check llm check_llm; then put llm checked_at "$NOW"; else status=1; fi
 fi
 [ $status -eq 0 ] && log 'all checks passed'
 exit $status

@@ -10,7 +10,7 @@
 # AGENT_RADIO_CLAUDE_MD=1, and only when the rule's heading is not in the file yet.
 # The "radio guard" hook script is installed to ~/.local/share/agent-radio/agent-radio-hook.sh; it is wired into ~/.claude/settings.json
 # (Stop, PreToolUse AskUserQuestion, PostToolUse, UserPromptSubmit; the last three also deliver the user's voice replies) only after a y/N answer on the terminal or with AGENT_RADIO_HOOKS=1 (backup first, idempotent).
-# Safe to run again: the command and the skill are replaced, an existing key is kept.
+# Safe to run again: the command and the skill are replaced, an existing key and AGENT_RADIO_SESSION are kept.
 set -eu
 
 URL="${AGENT_RADIO_URL:-{{PUBLIC_URL}}}"
@@ -196,6 +196,17 @@ if [ -r "$CONF_FILE" ]; then
   esac
 fi
 
+# the session label set by hand in the config survives a repeated run (AGENT_RADIO_SESSION in the environment replaces it)
+existing_session=""
+if [ -r "$CONF_FILE" ]; then
+  existing_session=$(sed -n 's/^AGENT_RADIO_SESSION=//p' "$CONF_FILE" | head -n 1)
+  case $existing_session in
+    \'*\') existing_session=${existing_session#\'}; existing_session=${existing_session%\'} ;;
+    \"*\") existing_session=${existing_session#\"}; existing_session=${existing_session%\"} ;;
+  esac
+fi
+session="${AGENT_RADIO_SESSION:-$existing_session}"
+
 key="${AGENT_RADIO_KEY:-}"
 if [ -z "$key" ] && [ -z "$existing_key" ]; then
   # `curl | sh` has no stdin, so ask on the terminal itself; echo is switched back on whatever happens
@@ -210,11 +221,12 @@ if [ -z "$key" ] && [ -z "$existing_key" ]; then
 fi
 [ -n "$key" ] || key="$existing_key"
 
-# always rewritten: a URL given in AGENT_RADIO_URL replaces the stored one, an existing key is kept
+# always rewritten: a URL given in AGENT_RADIO_URL replaces the stored one, an existing key and session label are kept
 umask 077
 {
   printf 'AGENT_RADIO_URL=%s\n' "$(shq "$URL")"
   printf 'AGENT_RADIO_KEY=%s\n' "$(shq "$key")"
+  [ -z "$session" ] || printf 'AGENT_RADIO_SESSION=%s\n' "$(shq "$session")"
 } >"$CONF_FILE.tmp"
 chmod 600 "$CONF_FILE.tmp"
 mv "$CONF_FILE.tmp" "$CONF_FILE"

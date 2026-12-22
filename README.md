@@ -202,20 +202,29 @@ Work happens in a git worktree/branch, never straight on the production checkout
    against it. On PASS (and a clean tree) it writes the stamp `.deploy/passed-<commit sha>` in the main checkout (`.deploy/` is git-ignored and shared by all worktrees). Staging keeps running, so you can open
    `http://127.0.0.1:8796` (admin: `staging-admin@example.test`, password in `.env.staging`) or use the staging API key in `.deploy/staging-api-key`.
 3. Merge to `main`, `git pull` in the main checkout. `scripts/deploy.sh prod` refuses unless the working tree is clean, `HEAD == origin/main` and the stamp for `HEAD` exists. It backs up the database
-   (`scripts/backup.sh`), rebuilds only the services whose inputs changed (the app by default; `front`, `icecast`, `liquidsoap` only with `--allow-listener-drop`), waits until healthy, smoke-tests (`/healthz`,
+   (`scripts/backup.sh`; a failed backup or integrity check stops the deploy), rebuilds only the services whose inputs changed (the app by default; `front`, `icecast`, `liquidsoap` only with `--allow-listener-drop`), waits until healthy, smoke-tests (`/healthz`,
    a 5 s stream read (retried for up to 20 s while liquidsoap reconnects), with `--smoke-say` a `say --wait`) and prints how to roll back (`scripts/deploy.sh rollback`).
 4. Production (project `agent-radio`, port 8790) and staging never touch each other's volumes: every command of the script goes through its own compose project and env file.
+5. One lock (`.deploy/deploy.lock`) covers staging, prod and rollback: a second run stops at once with a message (the acceptance test runs inside the lock).
+6. Rollback images: every deployed app image is tagged with its commit (`agent-radio-app:<12 characters>`, the newest 3 are kept, an image a container uses is never removed). `agent-radio-app:previous` is the
+   version `scripts/deploy.sh rollback` restores: the last one that passed its smoke check, so a failed deploy (or a second deploy on top of a failed one) does not replace it with a broken one.
+   Rollback puts back **the app image only**. It does NOT restore `liquidsoap/radio.liq`, `deploy/Caddyfile`, `compose.yaml`, the front / icecast / liquidsoap containers or the database: if the bad deploy
+   changed those, revert the commit and deploy again.
+7. Remote Docker: with `.deploy/target` (`DOCKER_HOST=ssh://user@host`, `TARGET_ADDR=host`) `deploy.sh`, `backup.sh`, `restore.sh`, `diag-tail.sh` and `watchdog.sh` all talk to that Docker (shared helpers in `scripts/lib.sh`).
 
-`ACCEPT_KEY=<api_key> scripts/acceptance.sh <base_url>` (needs `ACCEPT_COMPOSE`, set by deploy.sh) checks: a listener capture and `say --wait` -> played; an app redeploy during a capture -> no gap in the stream;
-disconnect -> say within the grace -> `waiting` -> played after the reconnect; liquidsoap restart -> station and mix levels back within 15 s, the next say is played. It is disruptive: staging only.
+`ACCEPT_KEY=<api_key> ACCEPT_PROJECT=<project> scripts/acceptance.sh <base_url>` (needs `ACCEPT_COMPOSE`, set by deploy.sh; the key is never put into an argument) refuses to run when `ACCEPT_PROJECT` is missing or is `agent-radio`,
+or when the address is the production one (its port or `PUBLIC_URL` from the production `.env`, or an https listen URL). It checks: a listener capture and `say --wait` -> played; an app redeploy during a capture -> no gap in the stream;
+disconnect -> say within the grace -> `waiting` -> played after the reconnect; liquidsoap restart -> station and mix levels back within 15 s, the next say is played. It is disruptive: staging only. Learn mode, the test playlist and the lyrics / notes rows it overwrites are put back when it exits, also after an error.
 
 ## Watchdog
 
 `scripts/watchdog.sh` is one health pass; a systemd `--user` timer runs it every 60 s (`deploy/systemd/agent-radio-watchdog.{service,timer}`). It checks the front (`/__front/healthz`), the app (`/healthz`),
 that the engine runs every station of the database, that liquidsoap does not log "Latency is too high" (more than `WATCHDOG_LAG_MAX`, 20, per 2 minutes: restarts the engine), that the public stream is valid MP3 and runs at least 85 % of real time over 10 s (`WATCHDOG_RATE_PCT`), that the light `-lo.aac` mount delivers bytes, and once an hour a real TTS synthesis. The stream probe sends the User-Agent
 `agent-radio-monitor`, which the app subtracts from icecast's listener count (it needs `ICECAST_ADMIN_PASSWORD`, already passed to the app by compose), so the watchdog is never counted as a listener
-and never refreshes the "recently listening" grace. A problem is "down" after 2 consecutive failed passes; it is healed with `docker compose -p <project> restart <service>` (at most once per 5 min) and
-reported through `WATCHDOG_ALERT_CMD` (the text is in `$WATCHDOG_MESSAGE`), with a "recovered" message later and at most one alert per problem per 30 min.
+and never refreshes the "recently listening" grace. A problem is "down" after 2 consecutive failed passes (a failing check is run again on every pass, the voice check too; a database that cannot be read counts as a failure);
+the alert goes out first through `WATCHDOG_ALERT_CMD` (the text is in `$WATCHDOG_MESSAGE`), then the service is healed with `docker compose -p <project> restart <service>` (at most once per 5 min).
+An alert is counted as sent only when the command succeeded (otherwise it is tried again on the next pass). A "recovered" message follows when an announced problem clears. At most one alert per problem per 30 min while it lasts;
+a problem that comes back within 30 minutes of the last alert waits until that alert is 5 minutes old and gets at most one extra alert in that window (flapping).
 
 Install (the main session / the owner does this, nothing is installed by the repository):
 
@@ -224,11 +233,13 @@ mkdir -p ~/.config/agent-radio ~/.config/systemd/user
 printf 'WATCHDOG_REPO=/path/to/checkout\nWATCHDOG_PROJECT=agent-radio\nWATCHDOG_ALERT_CMD=curl -s -d "$WATCHDOG_MESSAGE" https://ntfy.sh/your-topic\n' > ~/.config/agent-radio/watchdog.env
 cp deploy/systemd/agent-radio-watchdog.* ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now agent-radio-watchdog.timer
-scripts/watchdog.sh --test-alert      # sends one test alert
-scripts/watchdog.sh --dry-run         # real checks, no restarts, no alerts
+scripts/watchdog.sh --env-file ~/.config/agent-radio/watchdog.env --test-alert   # sends one test alert (exit 1 when no WATCHDOG_ALERT_CMD or it fails)
+scripts/watchdog.sh --env-file ~/.config/agent-radio/watchdog.env --dry-run      # real checks, no restarts, no alerts
 journalctl --user -u agent-radio-watchdog -n 20
 ```
 
+The watchdog may run on the Docker host itself (no `.deploy/target` there, so it uses the local Docker) or on another machine with a `.deploy/target`; `NO_TARGET=1` ignores that file. It needs the whole
+`scripts/` folder of a checkout (`stream-probe.py`, `lib.sh`): after `git pull` on that machine nothing else has to be reinstalled (the systemd units did not change).
 `loginctl enable-linger $USER` keeps the timer running without a login session. `--simulate app=fail,stream=ok` replaces the checks (used by the tests).
 
 ## Stale audio after an interruption (lag)
@@ -271,8 +282,16 @@ must resync themselves:
 
 ## Operations
 
-`scripts/backup.sh` (database + data volume), `docker compose logs -f app`, ship with `scripts/deploy.sh` (see "Release process"); a plain `docker compose up -d --build app` is the manual equivalent for app-only changes. Development: Node 22,
+`scripts/backup.sh` (database + data volume, see "Backup and restore"), `docker compose logs -f app`, ship with `scripts/deploy.sh` (see "Release process"); a plain `docker compose up -d --build app` is the manual equivalent for app-only changes. Development: Node 22,
 `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`, `npm run dev:client`.
+
+### Backup and restore
+
+`scripts/backup.sh [--with-uploads] [dir]` writes `radio-<time>.db` (a consistent SQLite copy, `PRAGMA integrity_check` on the copy, checksum compared after it left the container; any failure exits non-zero and removes the partial files)
+and `data-<time>.tar.gz` (the data volume without the database and the piper models: `app-secret`, clips). The music uploaded through the web UI (`MUSIC_DIR/uploads`) is **not** saved unless you add `--with-uploads`
+(`uploads-<time>.tar.gz`, it may be large); the rest of `MUSIC_DIR` is your own folder and is never saved. Rotation: the newest `BACKUP_KEEP_LAST` (30) backups and the newest one of each of the last `BACKUP_KEEP_MONTHS` (12) months
+are kept; only files named exactly like the backup's own are deleted. `scripts/restore.sh --yes radio-<time>.db [data-<time>.tar.gz] [uploads-<time>.tar.gz]` stops the app, removes the stale `-wal` / `-shm`, puts the files
+back, sets the permissions, checks the database and starts the app (steps by hand: INSTALL.md).
 
 ## License
 

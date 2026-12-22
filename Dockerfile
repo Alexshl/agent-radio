@@ -18,7 +18,7 @@ RUN npx vite build
 # piper (python wheel, bundles onnxruntime + espeak-ng data) in its own venv
 FROM node:22-bookworm-slim AS piper
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv && rm -rf /var/lib/apt/lists/*
-RUN python3 -m venv /opt/piper && /opt/piper/bin/pip install --no-cache-dir piper-tts
+RUN python3 -m venv /opt/piper && /opt/piper/bin/pip install --no-cache-dir piper-tts==1.8.0
 
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 ca-certificates && rm -rf /var/lib/apt/lists/*

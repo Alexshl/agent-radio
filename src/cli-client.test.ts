@@ -90,6 +90,21 @@ describe('agent-radio CLI', () => {
     expect(r.out).toContain('offline')
   })
 
+  it('429 names the reason from the error code (busy, hourly limit, per minute), exit 0', async () => {
+    const cases: Array<[string, RegExp]> = [
+      ['busy', /another message of yours is still being processed/],
+      ['user_limit', /hourly message limit/],
+      ['rate_limited', /too many requests per minute/],
+      ['something_else', /skipped \(rate limited\)$/],
+    ]
+    for (const [code, want] of cases) {
+      respond = (_q, res) => res.writeHead(429, { 'Content-Type': 'application/json' }).end(`{"error":"${code}","message":"x"}`)
+      const r = await run(['say', 'hello'])
+      expect(r.code).toBe(0)
+      expect(r.out.trim()).toMatch(want)
+    }
+  })
+
   it('401: clear error, exit 1', async () => {
     respond = (_q, res) => res.writeHead(401, { 'Content-Type': 'application/json' }).end('{"error":"unauthorized"}')
     for (const args of [['status'], ['say', 'hello']]) {

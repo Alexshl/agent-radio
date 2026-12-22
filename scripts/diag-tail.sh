@@ -1,11 +1,19 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Player diagnostics of one user (read-only): prints /data/diag/<userId>.jsonl of the running app container as "time  type  data".
 # Usage:  scripts/diag-tail.sh <userEmail> [lines]      (PROJECT=agent-radio-staging for staging; default agent-radio)
+# A remote Docker (<main checkout>/.deploy/target) is used like in deploy.sh; ENV_FILE overrides the compose env file.
 set -eu
 [ $# -ge 1 ] || { echo "usage: $0 <userEmail> [lines]" >&2; exit 2; }
-cd "$(dirname "$0")/.."
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+PROJECT=${PROJECT:-agent-radio}
+given_env=${ENV_FILE:-}
+# shellcheck source=scripts/lib.sh
+. "$HERE/scripts/lib.sh"
+[ -n "$given_env" ] || [ "$PROJECT" != agent-radio-staging ] || ENV_FILE=$MAIN/.env.staging
+load_target
+cd "$HERE"
 
-docker compose -p "${PROJECT:-agent-radio}" exec -T -e DIAG_EMAIL="$1" -e DIAG_LINES="${2:-200}" app node --input-type=module -e "
+DIAG_EMAIL="$1" DIAG_LINES="${2:-200}" dc exec -T -e DIAG_EMAIL -e DIAG_LINES app node --input-type=module -e "
 import Database from 'better-sqlite3'
 import { existsSync, readFileSync } from 'node:fs'
 const dataDir = process.env.DATA_DIR ?? '/data'
