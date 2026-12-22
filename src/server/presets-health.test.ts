@@ -1,8 +1,11 @@
 import { eq } from 'drizzle-orm'
 import { describe, expect, it, vi } from 'vitest'
 import { presets } from './db/schema'
-import { checkAllPresets, checkPreset, parseMaxVolume, probeUrl } from './presets-health'
-import { addUser, login, setup } from './test-utils'
+import { execFileSync } from 'node:child_process'
+import { Readable } from 'node:stream'
+import type { Transport } from './lib/safe-fetch'
+import { checkAllPresets, checkPreset, ffmpegProbe, parseMaxVolume, probeUrl } from './presets-health'
+import { addUser, fakeResolver, login, setup } from './test-utils'
 
 const VOL = (max: string) => `[Parsed_volumedetect_0 @ 0x1] mean_volume: -30.1 dB\n[Parsed_volumedetect_0 @ 0x1] max_volume: ${max} dB\n`
 
@@ -112,5 +115,76 @@ describe('visibility', () => {
     await addUser(t, 'u@x.io')
     const user = await login(t, 'u@x.io')
     expect((await t.req('/api/admin/presets/a/check', { cookie: user, method: 'POST' })).status).toBe(403)
+  })
+})
+
+describe('ffmpegProbe fetches through the safe client', () => {
+  const hasFfmpeg = (() => {
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' })
+      return true
+    } catch {
+      return false
+    }
+  })()
+  const mp3 = () =>
+    hasFfmpeg
+      ? execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-f', 'mp3', '-'], {
+          maxBuffer: 10_000_000,
+        })
+      : Buffer.alloc(0)
+  const answer = (status: number, headers: Record<string, string>, body = Buffer.alloc(0)) => ({
+    status,
+    headers,
+    body: Readable.from([body]),
+    destroy: () => {},
+  })
+
+  it.skipIf(!hasFfmpeg)('decodes the bytes the app fetched (ffmpeg gets them on stdin and never opens the URL)', async () => {
+    const seen: string[] = []
+    const transport: Transport = async (url, pinned) => {
+      seen.push(`${url.hostname}@${pinned.address}`)
+      return answer(200, { 'content-type': 'audio/mpeg' }, mp3())
+    }
+    const out = await ffmpegProbe('ffmpeg', 20_000, { resolver: fakeResolver, transport })('http://radio.example/live')
+    expect(parseMaxVolume(out)).toBeGreaterThan(-50)
+    expect(seen).toEqual(['radio.example@93.184.216.34'])
+  })
+
+  it('refuses an internal address before ffmpeg is started (the binary does not even exist here)', async () => {
+    const transport: Transport = async () => {
+      throw new Error('must not connect')
+    }
+    const probe = ffmpegProbe('/nonexistent/ffmpeg', 20_000, { resolver: fakeResolver, transport })
+    for (const url of [
+      'http://localhost/live',
+      'http://icecast/x',
+      'http://metadata.example/x',
+      'http://[::1]/x',
+      'file:///etc/passwd',
+      'ftp://radio.example/x',
+    ]) {
+      await expect(probe(url), url).rejects.toMatchObject({ code: 'invalid_url' })
+    }
+  })
+
+  it('a redirect to an internal address is refused too, and an error status fails the probe', async () => {
+    const hops: string[] = []
+    const transport: Transport = async (url) => {
+      hops.push(url.hostname)
+      return url.hostname === 'radio.example' ? answer(302, { location: 'http://localhost:8000/admin' }) : answer(500, {})
+    }
+    const probe = ffmpegProbe('/nonexistent/ffmpeg', 20_000, { resolver: fakeResolver, transport })
+    await expect(probe('http://radio.example/live')).rejects.toMatchObject({ code: 'invalid_url' })
+    expect(hops).toEqual(['radio.example'])
+    await expect(probe('http://other.example/live')).rejects.toThrow('stream answered 500')
+  })
+
+  it('a stream that is not audio fails, not hangs', async () => {
+    if (!hasFfmpeg) return
+    const transport: Transport = async () => answer(200, {}, Buffer.from('<html>not a stream</html>'))
+    await expect(ffmpegProbe('ffmpeg', 20_000, { resolver: fakeResolver, transport })('http://radio.example/x')).rejects.toThrow(
+      'ffmpeg exited',
+    )
   })
 })

@@ -96,7 +96,7 @@ export function withDefaults(d: Deps): FullDeps {
     checkLimiter: d.checkLimiter ?? new RateLimiter(10),
     controlLimiter: d.controlLimiter ?? new RateLimiter(30),
     userLock: d.userLock ?? new UserLock(),
-    presetProbe: d.presetProbe ?? ffmpegProbe(d.config.ffmpegBin),
+    presetProbe: d.presetProbe ?? ffmpegProbe(d.config.ffmpegBin, undefined, { resolver: d.resolver, transport: d.transport }),
     stt: d.stt ?? createStt(d.config, d.fetchImpl),
   }
 }

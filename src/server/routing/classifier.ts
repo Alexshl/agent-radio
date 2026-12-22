@@ -33,6 +33,10 @@ const FULL_SESSIONS = 6
 
 const ageMin = (iso: string, now: number) => Math.max(0, Math.round((now - Date.parse(iso)) / 60_000))
 
+// untrusted text (a session label, a host name, the spoken sentence) goes into the prompt on one line, so it cannot fake a new
+// session block or a new instruction line
+const oneLine = (s: string, max = Number.POSITIVE_INFINITY) => s.replace(/\s+/g, ' ').trim().slice(0, max)
+
 export function classifierPrompt(text: string, candidates: Candidate[], now = Date.now()) {
   const list = candidates
     .map((c, i) => {
@@ -45,10 +49,10 @@ export function classifierPrompt(text: string, candidates: Candidate[], now = Da
             `    - ${ageMin(h.at, now)} min ago, ${h.from === 'user' ? 'USER' : 'SESSION'}: ${h.text.replace(/\s+/g, ' ').slice(0, len)}`,
         )
         .join('\n')
-      return `[c${i + 1}] label: ${c.label}${c.host ? `, host: ${c.host}` : ''}, last message ${ageMin(c.lastAt, now)} min ago, ${c.lastIsQuestion ? 'OPEN QUESTION' : 'no open question'}\n${ex}`
+      return `[c${i + 1}] label: ${oneLine(c.label, 80)}${c.host ? `, host: ${oneLine(c.host, 60)}` : ''}, last message ${ageMin(c.lastAt, now)} min ago, ${c.lastIsQuestion ? 'OPEN QUESTION' : 'no open question'}\n${ex}`
     })
     .join('\n')
-  return `Sessions:\n${list}\n\nUser's spoken reply: "${text.replace(/"/g, "'")}"`
+  return `Sessions:\n${list}\n\nUser's spoken reply: "${oneLine(text).replace(/"/g, "'")}"`
 }
 
 const STOP = new Set(['в', 'у', 'до', 'для', 'про', 'to', 'in', 'for', 'about', 'the', 'сессию', 'сесію', 'session'])
