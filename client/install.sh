@@ -105,7 +105,7 @@ case $add_hooks in
       hook_manual
     else
       mkdir -p "$(dirname "$SETTINGS")"
-      AR_SETTINGS="$SETTINGS" AR_HOOK="$HOOK_FILE" python3 - <<'PYEOF' || say "hook:    settings.json was not changed"
+      AR_SETTINGS="$SETTINGS" AR_HOOK="$HOOK_FILE" python3 -I - <<'PYEOF' || say "hook:    settings.json was not changed"
 import json, os, shutil, sys
 
 path, hook = os.environ["AR_SETTINGS"], os.environ["AR_HOOK"]

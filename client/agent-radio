@@ -116,7 +116,7 @@ mark_aired() {
 json_say() {
   case $JSON_TOOL in
     python3)
-      python3 -c 'import json,sys
+      python3 -I -c 'import json,sys
 d = {"session": sys.argv[1], "host": sys.argv[2], "text": sys.argv[3]}
 if sys.argv[4]:
     d["claude_session"] = sys.argv[4]
@@ -143,7 +143,7 @@ esc() {
 jget() {
   case $JSON_TOOL in
     python3)
-      python3 -c 'import json,sys
+      python3 -I -c 'import json,sys
 try:
     v = json.load(sys.stdin).get(sys.argv[1], "")
 except Exception:
@@ -162,7 +162,7 @@ print(str(v).lower() if isinstance(v, bool) else ("" if v is None else v))' "$1"
 # the server speaks at most 2000 characters; longer text is cut with an ellipsis (here and, as a second line of defence, on the server)
 truncate_text() {
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import sys
+    python3 -I -c 'import sys
 t = sys.argv[1]
 sys.stdout.write(t if len(t) <= 2000 else t[:1999] + "\u2026")' "$1"
   else
@@ -415,7 +415,9 @@ cmd_inbox() {
   esac
   [ "$wait" -le 120 ] || wait=120
   [ -n "$AGENT_RADIO_URL" ] && [ -n "$AGENT_RADIO_KEY" ] || exit 0
-  AGENT_RADIO_TIMEOUT=$((wait + 10)) request GET "/api/replies?session=$session&wait=$wait" || exit 0
+  # a quick look (no wait) honours AGENT_RADIO_TIMEOUT, so the hook can cap it to a couple of seconds
+  if [ "$wait" -eq 0 ] && [ -n "${AGENT_RADIO_TIMEOUT:-}" ]; then t=$AGENT_RADIO_TIMEOUT; else t=$((wait + 10)); fi
+  AGENT_RADIO_TIMEOUT=$t request GET "/api/replies?session=$session&wait=$wait" || exit 0
   [ "$HTTP_CODE" = 200 ] || exit 0
   if [ "$raw" = 1 ]; then
     printf '%s\n' "$HTTP_BODY"
@@ -423,7 +425,7 @@ cmd_inbox() {
   fi
   case $JSON_TOOL in
     python3)
-      printf '%s' "$HTTP_BODY" | python3 -c 'import json,sys
+      printf '%s' "$HTTP_BODY" | python3 -I -c 'import json,sys
 try:
     replies = json.load(sys.stdin).get("replies") or []
 except Exception:
