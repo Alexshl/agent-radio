@@ -113,3 +113,27 @@ describe('a hanging server', () => {
     expect(r.ms).toBeLessThan(4000)
   }, 30_000)
 })
+
+describe('agent-radio play', () => {
+  it('sends files whose names hold commas, semicolons, quotes and backslashes', async () => {
+    const bodies: string[] = []
+    server.removeAllListeners('request')
+    server.on('request', (req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        bodies.push(Buffer.concat(chunks).toString('latin1'))
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"status":"aired"}')
+      })
+    })
+    const names = ['a,b.mp3', 'a;type=text.mp3', 'q"uote.mp3', 'back\\slash.mp3']
+    for (const [i, name] of names.entries()) {
+      const f = join(dir, name)
+      writeFileSync(f, `AUDIO-${i}`)
+      const r = await exec('sh', [CLI, 'play', f], '')
+      expect(r.out, name).toContain('on air')
+    }
+    expect(bodies).toHaveLength(4)
+    for (const [i, b] of bodies.entries()) expect(b).toContain(`AUDIO-${i}`)
+  })
+})

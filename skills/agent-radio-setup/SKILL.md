@@ -21,7 +21,7 @@ the user can accept with one word. Never ask something you can detect yourself. 
 "Install the whole radio server here, or only connect this computer to an existing server?"
 
 - Client-only: ask for the server address and the API key (the user creates it on the "Подключить агента" page), then run
-  `AGENT_RADIO_KEY=<key> curl -fsSL <server>/client/install.sh | sh` and jump to step 8.
+  `curl -fsSL <server>/client/install.sh | AGENT_RADIO_KEY=<key> sh` and jump to step 8.
 - Server (recommended on an always-on machine): continue.
 
 ## 2. Docker

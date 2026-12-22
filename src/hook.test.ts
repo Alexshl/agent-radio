@@ -1,6 +1,6 @@
 // Tests of client/agent-radio-hook.sh (the radio guard) and of the settings.json merge in client/install.sh.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { type Server, createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -233,6 +233,30 @@ describe('install.sh hook wiring', () => {
   it('creates settings.json when missing', async () => {
     await install({ AGENT_RADIO_HOOKS: '1' })
     expect(read().hooks.Stop).toHaveLength(1)
+  })
+
+  it('keeps the mode of settings.json', async () => {
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    writeFileSync(settings(), '{}')
+    chmodSync(settings(), 0o600)
+    await install({ AGENT_RADIO_HOOKS: '1' })
+    expect(read().hooks.Stop).toHaveLength(1)
+    expect(statSync(settings()).mode & 0o777).toBe(0o600)
+  })
+
+  it('writes through a symlink: the link stays and the target changes', async () => {
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    mkdirSync(join(home, 'dotfiles'))
+    const target = join(home, 'dotfiles/settings.json')
+    writeFileSync(target, '{"theme":"dark"}')
+    chmodSync(target, 0o600)
+    symlinkSync(target, settings())
+    await install({ AGENT_RADIO_HOOKS: '1' })
+    expect(lstatSync(settings()).isSymbolicLink()).toBe(true)
+    const written = JSON.parse(readFileSync(target, 'utf8'))
+    expect(written.theme).toBe('dark')
+    expect(written.hooks.Stop).toHaveLength(1)
+    expect(statSync(target).mode & 0o777).toBe(0o600)
   })
 
   it('leaves an invalid settings.json untouched', async () => {

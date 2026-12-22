@@ -357,7 +357,9 @@ cmd_play() {
     say_err 'usage: agent-radio play [--title T] <audio file> ["intro"]'
     exit 2
   fi
-  set -- -F "file=@$file" --form-string "session=$(session_label)" --form-string "host=$(host_label)"
+  # curl splits an unquoted -F value at , and ; and reads quotes: the path goes in as a quoted string (\ and " escaped)
+  qfile=$(printf '%s' "$file" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+  set -- -F "file=@\"$qfile\"" --form-string "session=$(session_label)" --form-string "host=$(host_label)"
   [ -n "$title" ] && set -- "$@" --form-string "title=$title"
   [ -n "$intro" ] && set -- "$@" --form-string "intro=$intro"
   cs=$(claude_session)
