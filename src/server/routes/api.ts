@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises'
 import busboy from 'busboy'
 import { eq } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { apiKeys, messages } from '../db/schema'
 import type { FullDeps } from '../deps'
@@ -19,6 +20,7 @@ import { MAX_WAIT_SEC, waitReplies } from '../replies'
 import { airMessage, checkHourlyLimit } from '../say'
 import { changeSource } from '../source'
 import { levelFields, parseSource, sourceSchema, stationOfUser, userById } from '../stations'
+import { assertDiskFree } from '../uploads'
 
 export const claudeSessionSchema = z
   .string()
@@ -41,6 +43,9 @@ export function listenUrl(config: { publicUrl: string }, id: string, token: stri
 export const AUDIO_EXT = new Set(['.mp3', '.wav', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.aac'])
 const MAX_FIELD = 4000
 
+// the size the client announced for the request (0 when it did not)
+export const declaredBytes = (req: Request) => Number(req.headers.get('content-length') ?? 0) || 0
+
 export interface Upload {
   file: string
   filename: string
@@ -58,7 +63,7 @@ export async function receiveUpload(
   const contentType = req.headers.get('content-type') ?? ''
   if (!/^multipart\/form-data/i.test(contentType) || !req.body)
     throw badRequest('invalid_body', 'Expected multipart/form-data with a "file" field')
-  const declared = Number(req.headers.get('content-length') ?? 0)
+  const declared = declaredBytes(req)
   if (declared > maxBytes + 1024 * 1024)
     throw new HttpError(413, 'too_large', `File is larger than ${Math.round(maxBytes / 1024 / 1024)} MB`)
   mkdirSync(dir, { recursive: true })
@@ -67,6 +72,8 @@ export async function receiveUpload(
   let filename = ''
   let failure: HttpError | null = null
   const writes: Promise<void>[] = []
+  const open: { destroy(): unknown }[] = []
+  const abort = new AbortController()
   const bb = busboy({
     headers: { 'content-type': contentType },
     defParamCharset: 'utf8',
@@ -91,12 +98,21 @@ export async function receiveUpload(
     stream.on('limit', () => {
       failure = new HttpError(413, 'too_large', `File is larger than ${Math.round(maxBytes / 1024 / 1024)} MB`)
     })
-    writes.push(pipeline(stream, createWriteStream(path)))
+    const out = createWriteStream(path)
+    const write = pipeline(stream, out)
+    // handled at once: a write that fails (disk error, a body cut off) while nobody awaits it yet must not be an unhandled rejection
+    // and it stops the read of the request: busboy would otherwise wait for a file stream that is gone
+    write.catch(() => abort.abort())
+    open.push(stream, out)
+    writes.push(write)
   })
   try {
-    await pipeline(Readable.fromWeb(req.body as never), bb)
+    await pipeline(Readable.fromWeb(req.body as never), bb, { signal: abort.signal })
     await Promise.all(writes)
   } catch (e) {
+    // the file streams are closed first (a cut-off upload would leave them open for ever); the file goes only after every write has ended
+    for (const s of open) s.destroy()
+    await Promise.allSettled(writes)
     if (file) rmSync(file, { force: true })
     if (e instanceof HttpError) throw e
     throw badRequest('invalid_body', 'Could not read the upload')
@@ -113,6 +129,11 @@ export function apiRoutes(deps: FullDeps) {
   const { db, config, icecast, limiter, media, airing } = deps
   const api = new Hono<AppEnv>()
   // agent routes only; the browser routes (/api/auth, /api/app, /api/admin) are mounted before this router
+  // JSON only: 64 KB (checked before anything is read)
+  api.use(
+    '/station/*',
+    bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'payload_too_large', message: 'Request body is too large' }, 413) }),
+  )
   for (const path of ['/say', '/status', '/station/*', '/play', '/messages/*', '/replies']) api.use(path, requireApiKey(db))
 
   api.post('/say', async (c) => {
@@ -213,6 +234,8 @@ export function apiRoutes(deps: FullDeps) {
     const maxBytes = getSetting(db, 'maxAudioMb') * 1024 * 1024
     const maxSec = getSetting(db, 'maxAudioMinutes') * 60
     const uploadDir = join(config.dataDir, 'uploads')
+    // the upload, its conversion and the clip need room: refused before anything is written when the disk is nearly full
+    assertDiskFree(config.dataDir, declaredBytes(c.req.raw) * 2)
     const up = await receiveUpload(c.req.raw, uploadDir, maxBytes)
     const clipsDir = join(config.sharedDir, 'clips')
     const out = join(clipsDir, `${newId()}.mp3`)

@@ -40,6 +40,9 @@ export interface Deps {
   checkLimiter?: RateLimiter
   // 30 control-token requests ("Быстрые команды") per minute per token
   controlLimiter?: RateLimiter
+  // replays from the history and voice replies, per user (REPLAY_RATE_PER_MIN / REPLY_RATE_PER_MIN, 20 each)
+  replayLimiter?: RateLimiter
+  replyLimiter?: RateLimiter
   // one spoken message / uploaded file in flight per user
   userLock?: UserLock
   // recent-listener grace (lastListenerSeenAt) and the confirmation of what was pushed to the engine
@@ -82,6 +85,8 @@ export function withDefaults(d: Deps): FullDeps {
     transport: d.transport ?? nodeTransport,
     checkLimiter: d.checkLimiter ?? new RateLimiter(10),
     controlLimiter: d.controlLimiter ?? new RateLimiter(30),
+    replayLimiter: d.replayLimiter ?? new RateLimiter(d.config.replayRatePerMin),
+    replyLimiter: d.replyLimiter ?? new RateLimiter(d.config.replyRatePerMin),
     userLock: d.userLock ?? new UserLock(),
     presetProbe: d.presetProbe ?? ffmpegProbe(d.config.ffmpegBin),
     stt: d.stt ?? createStt(d.config, d.fetchImpl),

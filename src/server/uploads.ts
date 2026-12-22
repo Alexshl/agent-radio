@@ -44,6 +44,12 @@ export function diskSpace(dir: string): { freeBytes: number; totalBytes: number 
   }
 }
 
+// 507 when writing `size` more bytes would leave the disk of `dir` under the reserve (nothing is checked when the disk cannot be read)
+export function assertDiskFree(dir: string, size = 0) {
+  const disk = diskSpace(dir)
+  if (disk && disk.freeBytes - size < DISK_RESERVE) throw new HttpError(507, 'disk_full', 'Not enough free disk space')
+}
+
 export function uploadedBytes(deps: Pick<FullDeps, 'db'>, userId: string): number {
   return (
     deps.db
@@ -111,8 +117,7 @@ export async function ingestFile(deps: FullDeps, user: Pick<UserRow, 'id' | 'rol
     const size = statSync(tmp).size
     if (size === 0) throw badRequest('no_audio', 'The file is empty')
     assertQuota(deps, user, size)
-    const disk = diskSpace(config.musicDir)
-    if (disk && disk.freeBytes - size < DISK_RESERVE) throw new HttpError(507, 'disk_full', 'Not enough free disk space')
+    assertDiskFree(config.musicDir, size)
 
     try {
       const info = await media.probe(tmp)

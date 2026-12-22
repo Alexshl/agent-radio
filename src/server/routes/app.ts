@@ -32,9 +32,9 @@ import { airMessage, notReplay, ROUTING_NOTE, spokenText } from '../say'
 import { skipNext, skipPrevious } from '../skip'
 import { changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
-import { assertMayUpload, assertQuota, INCOMING_DIR, ingestFile, UPLOAD_EXT, UPLOAD_MAX_MB, uploadPolicy } from '../uploads'
+import { assertDiskFree, assertMayUpload, assertQuota, INCOMING_DIR, ingestFile, UPLOAD_EXT, UPLOAD_MAX_MB, uploadPolicy } from '../uploads'
 import { checkReachable } from './admin'
-import { receiveUpload } from './api'
+import { declaredBytes, receiveUpload } from './api'
 import { voiceRoutes } from './voice'
 import {
   type StationRow,
@@ -594,6 +594,8 @@ export function appRoutes(deps: FullDeps) {
     const m = ownMessage(user.id, c.req.param('id'))
     if (!m.claudeSession) throw new HttpError(409, 'no_reply_target', 'This message did not come from a Claude Code session')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
+    deps.replyLimiter.check(user.id)
+    assertDiskFree(config.dataDir, declaredBytes(c.req.raw))
     const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
     const id = newId()
     // the upload stays as the stored audio (a failed transcription can be retried)
@@ -666,6 +668,8 @@ export function appRoutes(deps: FullDeps) {
   r.post('/replies', async (c) => {
     const user = c.get('user')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
+    deps.replyLimiter.check(user.id)
+    assertDiskFree(config.dataDir, declaredBytes(c.req.raw))
     const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
     const id = newId()
     const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)

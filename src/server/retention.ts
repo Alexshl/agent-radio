@@ -1,15 +1,41 @@
 // Hourly cleanup: messages older than 30 days, clip files (voice clips and uploaded audio) older than 7 days, expired sessions / links.
 import { readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
-import { and, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { join, resolve } from 'node:path'
+import { and, isNotNull, isNull, like, lt, sql } from 'drizzle-orm'
 import type { Config } from './config'
 import type { Db } from './db/client'
-import { invites, messages, replies, routeLog, sessions } from './db/schema'
+import { invites, messages, replies, routeLog, sessions, tracks } from './db/schema'
 import { cleanupReplies } from './replies'
+import { INCOMING_DIR } from './uploads'
 
 export interface CleanupResult {
   messages: number
   clips: number
+  // files nothing in the database points at (a crashed upload) that were removed
+  orphans: number
+}
+
+// a file in a folder that only the app writes into is an orphan when no row references it and it is older than this
+const ORPHAN_AGE_MS = 86400_000
+
+function sweepOrphans(dir: string, referenced: Set<string>, now: number): number {
+  let n = 0
+  try {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f)
+      try {
+        const st = statSync(p)
+        if (!st.isFile() || referenced.has(p) || now - st.mtimeMs < ORPHAN_AGE_MS) continue
+        unlinkSync(p)
+        n++
+      } catch {
+        // gone meanwhile
+      }
+    }
+  } catch {
+    // no such folder yet
+  }
+  return n
 }
 
 export function cleanup(db: Db, config: Config, now = Date.now()): CleanupResult {
@@ -60,5 +86,25 @@ export function cleanup(db: Db, config: Config, now = Date.now()): CleanupResult
   } catch {
     // no uploads folder
   }
-  return { messages: deleted, clips }
+  // audio of voice replies that no reply row points at, and temp files of music uploads that died half way
+  const replyAudio = new Set(
+    db
+      .select({ p: replies.audioPath })
+      .from(replies)
+      .where(isNotNull(replies.audioPath))
+      .all()
+      .map((r) => r.p as string),
+  )
+  const libraryRoot = resolve(config.musicDir)
+  const indexed = new Set(
+    db
+      .select({ p: tracks.path })
+      .from(tracks)
+      .where(like(tracks.path, `${INCOMING_DIR}/%`))
+      .all()
+      .map((r) => join(libraryRoot, r.p)),
+  )
+  const orphans =
+    sweepOrphans(join(config.dataDir, 'replies'), replyAudio, now) + sweepOrphans(join(libraryRoot, INCOMING_DIR), indexed, now)
+  return { messages: deleted, clips, orphans }
 }

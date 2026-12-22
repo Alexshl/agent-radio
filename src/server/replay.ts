@@ -3,8 +3,8 @@
 // Every replayed message is a NEW history row (same session / host / text, note = 'replay') that goes through the normal delivery
 // (hold while the listener reconnects, push, play confirmation), so its status is as honest as that of any other message. The original
 // row stays untouched; replays are never replayed again, never count into the hourly limit and are hidden from "last messages".
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, linkSync, mkdirSync, statSync, utimesSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { messages, type users } from './db/schema'
@@ -14,6 +14,7 @@ import { newId, nowIso } from './lib/ids'
 import { emitLive } from './live'
 import { REPLAY_NOTE, ROUTING_NOTE, spokenText } from './say'
 import type { StationRow } from './stations'
+import { assertDiskFree } from './uploads'
 
 type UserRow = typeof users.$inferSelect
 type MessageRow = typeof messages.$inferSelect
@@ -33,12 +34,29 @@ const hasClip = (m: MessageRow) => !!m.clipPath && existsSync(m.clipPath)
 const replayable = (m: MessageRow) =>
   m.note !== REPLAY_NOTE && m.note !== ROUTING_NOTE && (m.type === 'voice' || (m.type === 'audio' && hasClip(m)))
 
+// A replay gets its own name for the clip file: a hard link (no extra disk space, and deleting one name leaves the other intact), a copy
+// when the filesystem cannot link. The link shares the file's time: it is touched, or the hourly clip sweep (by age of the file) would remove
+// the replay's clip as soon as the original is old.
+export function copyClip(from: string, to: string) {
+  try {
+    linkSync(from, to)
+    const now = new Date()
+    utimesSync(to, now, now)
+    return
+  } catch (e) {
+    if (!['EXDEV', 'EPERM', 'EMLINK', 'ENOTSUP', 'ENOSYS'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
+  }
+  assertDiskFree(dirname(to), statSync(from).size)
+  copyFileSync(from, to)
+}
+
 export async function replayMessages(
   deps: FullDeps,
   p: { user: UserRow; station: StationRow; body: z.infer<typeof replayBody> },
 ): Promise<ReplayResult> {
   const { db, config, tts, delivery, listeners: tracker } = deps
   const { user, station: st, body } = p
+  deps.replayLimiter.check(user.id)
 
   let picked: MessageRow[]
   if ('id' in body) {
@@ -92,10 +110,10 @@ export async function replayMessages(
           throw new HttpError(502, 'tts_failed', 'Could not synthesize the message')
         }
       }
-      // its own copy: clip retention of the original must not pull the file from under the replay
+      // its own name for the file: clip retention of the original must not pull the file from under the replay
       const id = newId()
       const copy = join(clipsDir, `${id}.mp3`)
-      copyFileSync(clip, copy)
+      copyClip(clip, copy)
       db.insert(messages)
         .values({
           id,

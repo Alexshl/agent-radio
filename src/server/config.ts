@@ -29,6 +29,9 @@ export interface Config {
   learnLlmUrl: string
   publicUrl: string
   sayRatePerMin: number
+  // per user and minute: replays from the history, and voice replies to the agent
+  replayRatePerMin: number
+  replyRatePerMin: number
   // /api/say answers 202 "queued" when the speech is not ready after this long
   sayWaitMs: number
   maxClipAgeMs: number
@@ -80,6 +83,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     learnLlmUrl: (env.LEARN_LLM_URL?.trim() || 'http://host.docker.internal:8091/v1').replace(/\/+$/, ''),
     publicUrl,
     sayRatePerMin: Number(env.SAY_RATE_PER_MIN ?? 10),
+    replayRatePerMin: Number(env.REPLAY_RATE_PER_MIN ?? 20),
+    replyRatePerMin: Number(env.REPLY_RATE_PER_MIN ?? 20),
     sayWaitMs: Number(env.SAY_SYNC_WAIT_MS ?? 15_000),
     maxClipAgeMs: 7 * 24 * 60 * 60 * 1000,
     messageRetentionMs: 30 * 24 * 60 * 60 * 1000,

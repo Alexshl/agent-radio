@@ -48,14 +48,21 @@ setInterval(
 const scan = () =>
   deps.library
     .scan()
-    .then((r) => r && console.log(`library scan: +${r.added} ~${r.updated} -${r.removed}${r.kept ? ` (kept ${r.kept}: ${r.keptReason})` : ''}, ${r.total} tracks`))
+    .then(
+      (r) =>
+        r &&
+        console.log(
+          `library scan: +${r.added} ~${r.updated} -${r.removed}${r.kept ? ` (kept ${r.kept}: ${r.keptReason})` : ''}, ${r.total} tracks`,
+        ),
+    )
     .catch((e) => console.error('library scan failed:', e instanceof Error ? e.message : e))
 void scan()
 setInterval(scan, 120_000).unref()
 const clean = () => {
   try {
     const r = cleanup(deps.db, config)
-    if (r.messages || r.clips) console.log(`cleanup: ${r.messages} message(s), ${r.clips} clip(s) removed`)
+    if (r.messages || r.clips || r.orphans)
+      console.log(`cleanup: ${r.messages} message(s), ${r.clips} clip(s), ${r.orphans} orphan file(s) removed`)
   } catch (e) {
     console.error('cleanup failed:', e instanceof Error ? e.message : e)
   }
