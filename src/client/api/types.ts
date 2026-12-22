@@ -177,3 +177,11 @@ export interface LearnSong {
   lyrics: LearnLyrics
   credits: { lyrics: string | null; model: string | null }
 }
+
+// a folder of the music library (the music bed of the station, the tree in the library)
+export interface FolderNode {
+  path: string
+  name: string
+  depth: number
+  count: number
+}

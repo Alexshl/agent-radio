@@ -15,9 +15,9 @@ import {
 import type { ReactNode } from 'react'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { get, patch, post } from '../api/client'
+import { get, post } from '../api/client'
 import { useLive, useRadio } from '../api/hooks'
-import type { Live, Radio, ReplayResult, Source } from '../api/types'
+import type { Live, Radio, ReplayResult, Source, FolderNode } from '../api/types'
 import { LIVE_KEY, usePlayer } from '../components/Player'
 import { VoiceReply } from '../components/VoiceReply'
 import { ErrorBox, Loading, Seg, Switch, useErrorToast, useRecent } from '../components/ui'
@@ -26,16 +26,12 @@ import { Shell } from '../layouts/Shell'
 import { fmtTime } from '../lib/format'
 import { LAG_SHOW_S } from '../lib/player-controller'
 import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
-import { LevelsBlock, useSetSource } from './Radio'
+import { LevelsBlock } from './radio/levels'
+import { useSetSource } from './radio/source'
+import { useSaveSettings } from '../lib/use-save-settings'
+import { presetDescription } from '../lib/preset-text'
 
 type Tab = 'playlists' | 'folders' | 'stations'
-
-interface FolderNode {
-  path: string
-  name: string
-  depth: number
-  count: number
-}
 
 interface Item {
   id: string
@@ -304,7 +300,7 @@ function SourceSection({ r }: { r: Radio }) {
       ...r.presets.map((p) => ({
         id: p.id,
         name: p.name,
-        meta: p.description,
+        meta: presetDescription(p, S.radio.presetDesc),
         active: src.type === 'relay' && src.url === p.url,
         source: { type: 'relay', url: p.url, name: p.name } as Source,
         icon: <RadioIcon {...ICON} />,
@@ -379,14 +375,8 @@ function SourceSection({ r }: { r: Radio }) {
 
 // quick "learn a language" switch (the frequency and the rest stay in the radio settings)
 function LearnQuick({ r }: { r: Radio }) {
-  const qc = useQueryClient()
-  const fail = useErrorToast()
   const l = r.learn
-  const save = useMutation({
-    mutationFn: (learnMode: boolean) => patch('/app/settings', { learnMode }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['radio'] }),
-    onError: fail,
-  })
+  const save = useSaveSettings<{ learnMode: boolean }>()
   const blocked = !l.mode && (!l.available || !l.configured)
   const hint = !l.mode && !l.available ? S.learn.needPlaylist : !l.mode && !l.configured ? S.learn.noModel : null
   return (
@@ -401,7 +391,12 @@ function LearnQuick({ r }: { r: Radio }) {
             </div>
           )}
         </div>
-        <Switch on={l.mode} disabled={blocked || save.isPending} label={S.learn.title} onChange={(v) => save.mutate(v)} />
+        <Switch
+          on={l.mode}
+          disabled={blocked || save.isPending}
+          label={S.learn.title}
+          onChange={(learnMode) => save.mutate({ learnMode })}
+        />
       </div>
     </section>
   )

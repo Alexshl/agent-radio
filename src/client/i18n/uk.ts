@@ -289,6 +289,12 @@ export const uk: Strings = {
     piperLocal: 'Piper (локально)',
     providerLocal: 'Локальний',
     providerRemote: 'Віддалений (GPU)',
+    // descriptions of the three built-in presets (the server seeds them in Russian)
+    presetDesc: {
+      groovesalad: 'Ембієнт і даунтемпо · 128 kbps',
+      dronezone: 'Атмосферний ембієнт без ритму',
+      paradise: 'Еклектика без реклами',
+    },
     voiceMulti: 'Багатомовний',
   },
   pron: {
