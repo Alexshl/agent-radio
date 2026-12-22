@@ -65,12 +65,23 @@ export class ListenerTracker {
     }
   }
 
-  // asks icecast and records the sighting
-  async observe(stationId: string): Promise<ListenerState> {
+  // the one rule of "who listens": icecast listeners + present devices (two-channel mode); null when icecast is unreachable and no device is present
+  private async count(stationId: string) {
     const icecast = await this.icecast.listeners(stationId)
     const owner = this.db.select({ userId: stations.userId }).from(stations).where(eq(stations.id, stationId)).get()
     const devices = owner && this.devices ? this.devices.count(owner.userId) : 0
     const listeners = icecast === null && devices === 0 ? null : (icecast ?? 0) + devices
+    return { icecast, owner, devices, listeners }
+  }
+
+  // listeners now, without recording anything (the admin counts)
+  async listeners(stationId: string): Promise<number | null> {
+    return (await this.count(stationId)).listeners
+  }
+
+  // asks icecast and records the sighting
+  async observe(stationId: string): Promise<ListenerState> {
+    const { icecast, owner, devices, listeners } = await this.count(stationId)
     // the listener count (or the stream coming / going) changed: the open pages refetch the live state
     if (this.lastCount.has(stationId) && this.lastCount.get(stationId) !== listeners) {
       if (owner) emitLive(owner.userId, 'live')
@@ -81,11 +92,19 @@ export class ListenerTracker {
     return { listeners, icecast, devices, recentlyListening: this.recentlyAt(stationId, listeners), lastSeenAt: this.lastSeenAt(stationId) }
   }
 
-  // every station: keeps lastListenerSeenAt fresh even when nobody calls the API
+  private sweeping = false
+
+  // every station: keeps lastListenerSeenAt fresh even when nobody calls the API. A pass still running (slow icecast) is not started twice.
   async observeAll() {
-    for (const st of this.db.select({ id: stations.id }).from(stations).all()) {
-      await this.icecast.reapGhosts?.(st.id).catch(() => 0)
-      await this.observe(st.id)
+    if (this.sweeping) return
+    this.sweeping = true
+    try {
+      for (const st of this.db.select({ id: stations.id }).from(stations).all()) {
+        await this.icecast.reapGhosts?.(st.id).catch(() => 0)
+        await this.observe(st.id)
+      }
+    } finally {
+      this.sweeping = false
     }
   }
 }

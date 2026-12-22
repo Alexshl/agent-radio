@@ -98,6 +98,19 @@ describe('visibility', () => {
     expect(all.presets.find((p) => p.id === 'dead')).toMatchObject({ status: 'fail', failCount: 2, checkedAt: null })
   })
 
+  it('a preset saved with another URL starts clean: no failures, not hidden; the same URL keeps its state', async () => {
+    const t = setup()
+    addPreset(t, 'dead', 2)
+    await addUser(t, 'a@x.io', 'admin')
+    const admin = await login(t, 'a@x.io')
+    const put = (url: string) =>
+      t.req('/api/admin/presets/dead', { cookie: admin, method: 'PUT', json: { name: 'Dead', description: '', url } })
+    expect((await put('https://dead.example/stream')).status).toBe(200)
+    expect(row(t, 'dead')).toMatchObject({ status: 'fail', failCount: 2 })
+    expect((await put('https://new.example/stream')).status).toBe(200)
+    expect(row(t, 'dead')).toMatchObject({ status: 'unknown', failCount: 0, checkedAt: null })
+  })
+
   it('admin check endpoints: one preset and all of them', async () => {
     const probe = async (url: string) => (url.includes('a.example') ? VOL('-8') : 'broken')
     const t = setup({ presetProbe: probe })

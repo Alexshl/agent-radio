@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { messages, stations } from './db/schema'
+import { messages, presets, stations } from './db/schema'
 import { HOLD_MS, START_TIMEOUT_MS, patchIf } from './delivery'
 import { DEVICE_PRESENT_MS, MAX_VOICE_POLLS_PER_USER } from './devices'
 import { TRACK_URL_TTL_MS } from './lib/signed-url'
@@ -690,6 +690,21 @@ describe('queue edge cases', () => {
     expect(await get()).toEqual({ type: 'silence' })
     setSource(t, user.id, { type: 'playlist', dir: '../etc', order: 'shuffle' })
     expect(await get()).toEqual({ type: 'silence' })
+  })
+})
+
+describe('admin listener counts', () => {
+  it('/users, /server and /presets count the present devices like everywhere else', async () => {
+    const { t, cookie, user } = await world({ listeners: 0 })
+    setSource(t, user.id, { type: 'relay', url: 'https://radio.example/live.mp3' })
+    t.db.insert(presets).values({ id: 'p1', name: 'P', url: 'https://radio.example/live.mp3', position: 0 }).run()
+    await t.db.$client.prepare("update users set role = 'admin'").run()
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    const get = async (path: string) => (await (await t.req(`/api/admin${path}`, { cookie })).json()) as Record<string, any>
+    expect((await get('/users')).users[0].listeners).toBe(2)
+    expect((await get('/server')).listeners).toBe(2)
+    expect((await get('/presets')).presets[0].listeners).toBe(2)
   })
 })
 

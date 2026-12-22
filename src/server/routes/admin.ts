@@ -104,7 +104,7 @@ export function adminRoutes(deps: FullDeps) {
     const out = await Promise.all(
       rows.map(async (u) => {
         const st = sts.get(u.id)
-        const listeners = st ? ((await icecast.listeners(st.id)) ?? 0) : 0
+        const listeners = st ? ((await deps.listeners.listeners(st.id)) ?? 0) : 0
         return {
           id: u.id,
           name: u.name,
@@ -450,7 +450,7 @@ export function adminRoutes(deps: FullDeps) {
   r.delete('/tts/piper/:id', (c) => {
     const v = piperVoiceOr404(c.req.param('id'))
     if (PIPER_DEFAULT_BY_LANG[v.lang] === v.id) throw new HttpError(409, 'builtin_voice', 'This voice is the fallback for its language')
-    if (getSetting(db, 'defaultVoice') === `piper:${v.id}`)
+    if (getSetting(db, 'defaultVoice') === `piper:${v.id}` || Object.values(getSetting(db, 'defaultVoiceByLang')).includes(`piper:${v.id}`))
       throw new HttpError(409, 'default_voice', 'This voice is the default for new users')
     if (registry.piper.isDownloading(v.id)) throw new HttpError(409, 'downloading', 'The voice is being downloaded')
     registry.piper.remove(v.id)
@@ -533,7 +533,7 @@ export function adminRoutes(deps: FullDeps) {
           const src = parseSource(s.source)
           return src.type === 'relay' && src.url === p.url
         })
-        const counts = await Promise.all(on.map((s) => icecast.listeners(s.id)))
+        const counts = await Promise.all(on.map((s) => deps.listeners.listeners(s.id)))
         return { ...p, listeners: counts.reduce<number>((a, n) => a + (n ?? 0), 0) }
       }),
     )
@@ -561,9 +561,11 @@ export function adminRoutes(deps: FullDeps) {
     const body = presetBody.safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body')
     parseExternalUrl(body.data.url)
+    const old = db.select({ url: presets.url }).from(presets).where(eq(presets.id, c.req.param('id'))).get()
     const row = db
       .update(presets)
-      .set(body.data)
+      // another stream: the old verdict (failed, hidden) does not apply to it, the next check decides
+      .set(old && old.url !== body.data.url ? { ...body.data, status: 'unknown', failCount: 0, checkedAt: null } : body.data)
       .where(eq(presets.id, c.req.param('id')))
       .returning()
       .get()
@@ -618,7 +620,7 @@ export function adminRoutes(deps: FullDeps) {
     }
     const allSt = db.select().from(stations).all()
     const listeners = engineUp
-      ? (await Promise.all(allSt.map((s) => icecast.listeners(s.id)))).reduce<number>((a, n) => a + (n ?? 0), 0)
+      ? (await Promise.all(allSt.map((s) => deps.listeners.listeners(s.id)))).reduce<number>((a, n) => a + (n ?? 0), 0)
       : 0
     const userCount = db.select({ n: sql<number>`count(*)` }).from(users).get()?.n ?? 0
     const active =

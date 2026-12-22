@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -274,6 +274,22 @@ describe('/api/say with the cloud fallback (route level)', () => {
       origin: null,
     })
     expect(t.makeClip).toHaveBeenCalledWith(expect.objectContaining({ text: 'Готово' }))
+  })
+
+  it('a Piper voice that is the default of a language cannot be deleted', async () => {
+    const t = setup()
+    await addUser(t, 'admin@x.io', 'admin')
+    const cookie = await login(t, 'admin@x.io')
+    const dir = t.config.piperModelsDir
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'de_DE-extra-medium.onnx'), 'x')
+    writeFileSync(join(dir, 'de_DE-extra-medium.onnx.json'), '{}')
+    t.db.$client.prepare('insert into settings (key, value) values (?, ?)').run('defaultVoiceByLang', JSON.stringify({ de: 'piper:de_DE-extra-medium' }))
+    const del = await t.req('/api/admin/tts/piper/de_DE-extra-medium', { method: 'DELETE', cookie })
+    expect(del.status).toBe(409)
+    expect(await del.json()).toMatchObject({ error: 'default_voice' })
+    t.db.$client.prepare('delete from settings').run()
+    expect((await t.req('/api/admin/tts/piper/de_DE-extra-medium', { method: 'DELETE', cookie })).status).toBe(200)
   })
 
   it('admin provider test returns audio from the provider and reports failures', async () => {
