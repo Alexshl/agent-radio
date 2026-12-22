@@ -29,6 +29,7 @@ import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
 import { LevelsBlock } from './radio/levels'
 import { useSetSource } from './radio/source'
 import { useSaveSettings } from '../lib/use-save-settings'
+import { presetDescription } from '../lib/preset-text'
 
 type Tab = 'playlists' | 'folders' | 'stations'
 
@@ -299,7 +300,7 @@ function SourceSection({ r }: { r: Radio }) {
       ...r.presets.map((p) => ({
         id: p.id,
         name: p.name,
-        meta: p.description,
+        meta: presetDescription(p, S.radio.presetDesc),
         active: src.type === 'relay' && src.url === p.url,
         source: { type: 'relay', url: p.url, name: p.name } as Source,
         icon: <RadioIcon {...ICON} />,

@@ -9,6 +9,7 @@ import { Seg, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { fmtTotal } from '../../lib/format'
 import { hostOf } from '../../lib/source-info'
+import { presetDescription } from '../../lib/preset-text'
 
 type Tab = 'stations' | 'playlists' | 'url'
 
@@ -137,7 +138,7 @@ export function SourceCard({ r }: { r: Radio }) {
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: 'block', fontWeight: 600 }}>{p.name}</span>
                   <span className="muted" style={{ fontSize: 12 }}>
-                    {p.description}
+                    {presetDescription(p, S.radio.presetDesc)}
                   </span>
                 </span>
                 <span className="tag">{S.radio.presetBadge}</span>

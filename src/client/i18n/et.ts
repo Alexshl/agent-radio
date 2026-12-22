@@ -291,6 +291,12 @@ export const et: Strings = {
     piperLocal: 'Piper (kohalik)',
     providerLocal: 'Kohalik',
     providerRemote: 'Kaug (GPU)',
+    // descriptions of the three built-in presets (the server seeds them in Russian)
+    presetDesc: {
+      groovesalad: 'Ambient ja downtempo · 128 kbps',
+      dronezone: 'Atmosfääriline ambient ilma rütmita',
+      paradise: 'Eklektika ilma reklaamita',
+    },
     voiceMulti: 'Mitmekeelne',
   },
   pron: {

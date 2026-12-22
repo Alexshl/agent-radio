@@ -292,6 +292,12 @@ export const lv: Strings = {
     piperLocal: 'Piper (lokāli)',
     providerLocal: 'Vietējais',
     providerRemote: 'Attālais (GPU)',
+    // descriptions of the three built-in presets (the server seeds them in Russian)
+    presetDesc: {
+      groovesalad: 'Ambient un downtempo · 128 kbps',
+      dronezone: 'Atmosfērisks ambient bez ritma',
+      paradise: 'Eklektika bez reklāmām',
+    },
     voiceMulti: 'Daudzvalodu',
   },
   pron: {

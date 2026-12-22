@@ -291,6 +291,12 @@ export const sv: Strings = {
     piperLocal: 'Piper (lokalt)',
     providerLocal: 'Lokal',
     providerRemote: 'Fjärr (GPU)',
+    // descriptions of the three built-in presets (the server seeds them in Russian)
+    presetDesc: {
+      groovesalad: 'Ambient och downtempo · 128 kbps',
+      dronezone: 'Atmosfärisk ambient utan beat',
+      paradise: 'Eklektiskt, utan reklam',
+    },
     voiceMulti: 'Flerspråkig',
   },
   pron: {
