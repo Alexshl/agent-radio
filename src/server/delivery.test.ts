@@ -1,5 +1,5 @@
 // Recent-listener grace, held messages, delivery confirmation (waiting -> onair -> playing -> aired | failed), internal endpoints, migrations.
-import { cpSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -282,6 +282,84 @@ describe('delivery confirmation', () => {
     expect(rows(t)[0]).toMatchObject({ status: 'onair' })
   })
 
+  describe('a message the engine holds as queued behind something else', () => {
+    const state = (id: string, st: 'queued' | 'playing' | 'done') => ({ id, state: st, started: st === 'queued' ? 0 : unix(), ended: 0 })
+    async function two() {
+      const { t, token, id } = await onAir()
+      const second = (await (await say(t, token)).json()) as { id: string }
+      return { t, token, first: id, second: second.id }
+    }
+
+    it('is not pushed again or failed while another message plays ahead of it', async () => {
+      const { t, first, second } = await two()
+      expect(t.engine.push).toHaveBeenCalledTimes(2)
+      t.engine.msgStates.mockResolvedValue([state(first, 'playing'), state(second, 'queued')])
+      for (let i = 0; i < 4; i++) {
+        advance(START_TIMEOUT_MS)
+        t.engine.msgStates.mockResolvedValue([state(first, 'playing'), state(second, 'queued')])
+        await t.delivery.tick()
+      }
+      expect(t.engine.push).toHaveBeenCalledTimes(2)
+      expect(rows(t).find((r) => r.id === second)).toMatchObject({ status: 'onair', attempts: 1 })
+    })
+
+    it('a queued clip ahead of it that waits behind a playing file does not make it stuck either', async () => {
+      const { t, first, second } = await two()
+      const station = t.db.$client.prepare('select id from stations').get() as { id: string }
+      t.deps.airing.start(station.id, 'file', 3600, 'file-1')
+      t.engine.msgStates.mockResolvedValue([state('file-1', 'playing'), state(first, 'queued'), state(second, 'queued')])
+      advance(START_TIMEOUT_MS * 3)
+      await t.delivery.tick()
+      expect(t.engine.push).toHaveBeenCalledTimes(2)
+      expect(rows(t).map((r) => r.status)).toEqual(['onair', 'onair'])
+    })
+
+    it('its timeout counts from the moment the station was last busy', async () => {
+      const { t, first, second } = await two()
+      advance(START_TIMEOUT_MS * 2)
+      t.engine.msgStates.mockResolvedValue([state(first, 'playing'), state(second, 'queued')])
+      await t.delivery.tick()
+      // the first one ends; the engine has not started the second yet
+      t.engine.msgStates.mockResolvedValue([state(first, 'done'), state(second, 'queued')])
+      advance(5000)
+      await t.delivery.tick()
+      expect(t.engine.push).toHaveBeenCalledTimes(2)
+      // nothing plays for the whole timeout: the engine really is stuck, the old recovery applies
+      advance(START_TIMEOUT_MS)
+      await t.delivery.tick()
+      expect(t.engine.push).toHaveBeenCalledTimes(3)
+      expect(rows(t).find((r) => r.id === second)).toMatchObject({ status: 'onair', attempts: 2 })
+    })
+
+    it('a clip the engine does not know is still pushed again while something else plays', async () => {
+      const { t, first, second } = await two()
+      t.engine.msgStates.mockResolvedValue([state(first, 'playing')])
+      advance(4000)
+      await t.delivery.tick()
+      expect(t.engine.push).toHaveBeenCalledTimes(3)
+      expect(rows(t).find((r) => r.id === second)).toMatchObject({ status: 'onair', attempts: 2 })
+    })
+  })
+
+  it('airing: a file that started late ends from its real start, and a second file does not replace the first', () => {
+    const t = setup()
+    const air = t.deps.airing
+    air.start('st', 'first', 100, 'a')
+    air.start('st', 'second', 100, 'b')
+    expect(air.current('st')).toMatchObject({ title: 'first' })
+    // the first one starts 90 s late: it still airs 100 s after its real start
+    advance(90_000)
+    air.begin('st', 'a', Date.now())
+    advance(50_000)
+    expect(air.current('st')).toMatchObject({ title: 'first' })
+    advance(60_000)
+    // the first is over, the second is still waiting for its turn and counts as the one on air
+    expect(air.current('st')).toMatchObject({ title: 'second' })
+    air.begin('st', 'b', Date.now())
+    air.end('st', 'b')
+    expect(air.current('st')).toBeNull()
+  })
+
   it('GET /api/messages/:id: own messages only, public status names', async () => {
     const { t, token, id } = await onAir()
     const other = await userWithKey(t, 'b@x.io')
@@ -343,10 +421,13 @@ describe('internal endpoints', () => {
   it('tts-test: ok / failure, and the clip is removed', async () => {
     const t = setup()
     expect(await (await t.req('/internal/tts-test', { method: 'POST' })).json()).toMatchObject({ ok: true })
+    const clip = (await t.makeClip.mock.results[0]?.value) as string
+    expect(clip).toMatch(/\.mp3$/)
+    expect(existsSync(clip)).toBe(false)
     t.makeClip.mockRejectedValueOnce(new Error('piper missing'))
     const r = await t.req('/internal/tts-test', { method: 'POST' })
     expect(r.status).toBe(503)
-    expect(await r.json()).toMatchObject({ ok: false })
+    expect(await r.json()).toMatchObject({ ok: false, error: 'piper missing' })
   })
 })
 

@@ -85,6 +85,8 @@ const busyMs = (m: MessageRow) => ((m.durationSec ?? 300) + 60) * 1000
 
 export class Delivery {
   private busy = false
+  // when a station was last seen busy with something else than a queued message (see run): the start timeout counts from there
+  private occupiedAt = new Map<string, number>()
 
   constructor(
     private deps: Part,
@@ -117,7 +119,7 @@ export class Delivery {
       if (held) patchMessage(db, m.id, { status: 'waiting', pushedAt: null })
       throw e
     }
-    if (m.type === 'audio' && m.attempts === 0) airing.start(st.id, m.text, (m.durationSec ?? 0) + 10)
+    if (m.type === 'audio' && m.attempts === 0) airing.start(st.id, m.text, (m.durationSec ?? 0) + 10, m.id)
     patchMessage(db, m.id, { status: 'onair', pushedAt: this.now(), attempts: m.attempts + 1, reason: null, route })
     if (route === 'both') this.deps.devices.wake(m.userId)
   }
@@ -247,7 +249,7 @@ export class Delivery {
     if (cur?.status !== 'onair' || cur.route !== 'device' || !cur.clipPath) return false
     if (cur.type === 'audio') await engine.pushTrack(stationId, this.clipFile(cur), cur.id)
     else await engine.push(stationId, this.clipFile(cur), cur.id)
-    if (cur.type === 'audio') airing.start(stationId, cur.text, (cur.durationSec ?? 0) + 10)
+    if (cur.type === 'audio') airing.start(stationId, cur.text, (cur.durationSec ?? 0) + 10, cur.id)
     // the engine's own re-push (once) is still available: its first push counts as attempt 1, whatever the device rounds were
     return patchIf(db, cur, { route: 'both', pushedAt: this.now(), attempts: 1 })
   }
@@ -261,6 +263,15 @@ export class Delivery {
     } finally {
       this.busy = false
     }
+  }
+
+  // Is something else playing on the station, or a file on air / waiting for its turn? A message the engine holds as `queued` is then
+  // legitimately waiting behind it (the queued clips ahead of it wait behind the same thing).
+  private occupied(m: MessageRow, stationId: string, open: MessageRow[], states: Map<string, EngineMsgState>): boolean {
+    // a file that is itself only queued (or unknown to the engine) is no proof that something plays
+    const idle = (id: string) => id === m.id || (open.some((o) => o.id === id) && states.get(id)?.state !== 'playing')
+    if (this.deps.airing.current(stationId, idle)) return true
+    return open.some((o) => o.id !== m.id && o.route !== 'device' && states.get(o.id)?.state === 'playing' && this.stationOf(o) === stationId)
   }
 
   private async run() {
@@ -313,6 +324,7 @@ export class Delivery {
         if (!states) continue
         const s = states.get(m.id)
         if (s?.state === 'done') {
+          airing.end(stationId, m.id)
           patchMessage(db, m.id, {
             status: 'aired',
             startedAt: s.started ? Math.round(s.started * 1000) : (m.startedAt ?? now),
@@ -320,20 +332,29 @@ export class Delivery {
           })
         } else if (s?.state === 'playing') {
           const started = Math.round(s.started * 1000)
+          airing.begin(stationId, m.id, started)
           // the engine never reported the end (a lost event): after the clip's length plus a minute it has surely finished
           const limit = ((m.durationSec ?? 120) + 60) * 1000
-          if (now - started > limit) patchMessage(db, m.id, { status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
-          else if (m.status !== 'playing') patchMessage(db, m.id, { status: 'playing', startedAt: started })
+          if (now - started > limit) {
+            airing.end(stationId, m.id)
+            patchMessage(db, m.id, { status: 'aired', startedAt: started, endedAt: started + limit - 60_000 })
+          } else if (m.status !== 'playing') patchMessage(db, m.id, { status: 'playing', startedAt: started })
         } else if (m.status === 'playing') {
           // it was playing and the engine no longer knows it: the engine restarted in the middle of the clip
+          airing.end(stationId, m.id)
           patchMessage(db, m.id, { status: 'failed', reason: 'engine_restarted', endedAt: now })
         } else {
           const since = now - (m.pushedAt ?? now)
           const lost = !s && since >= LOST_AFTER_MS
-          const stuck = since >= START_TIMEOUT_MS && !(m.type === 'voice' && airing.current(stationId))
+          // queued behind something else that plays: not stuck, and the timeout counts from the moment the station was last busy
+          if (s?.state === 'queued' && this.occupied(m, stationId, open, states)) this.occupiedAt.set(stationId, now)
+          const stuck = since >= START_TIMEOUT_MS && now - (this.occupiedAt.get(stationId) ?? 0) >= START_TIMEOUT_MS
           if (!lost && !stuck) continue
           if (m.attempts < 2 && m.clipPath) await this.push(m, m.route === 'both' ? 'both' : 'engine')
-          else if (stuck || lost) patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
+          else {
+            airing.end(stationId, m.id)
+            patchMessage(db, m.id, { status: 'failed', reason: 'not_started' })
+          }
         }
       } catch (e) {
         console.error(`delivery of ${m.id}:`, e instanceof Error ? e.message : e)
