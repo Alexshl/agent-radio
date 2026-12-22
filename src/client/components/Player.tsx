@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { post } from '../api/client'
 import { S } from '../i18n'
 import { diagRecord, resumeOnActiveEnabled, startDiag } from '../lib/diag'
+import { lockScreenText } from '../lib/lock-screen'
 import { getPlayerId, PlayerController, type PlayerSource, type PlayerState } from '../lib/player-controller'
 import type { QualitySetting } from '../lib/stream-quality'
 import { PlayerBar } from './PlayerBar'
@@ -69,6 +70,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLAudioElement>(null)
   const ctl = useRef<PlayerController | null>(null)
   const toast = useToast()
+  // the song of the moment and the station name of a live stream, reported by the bar (it owns the queries)
+  const [liveInfo, setLiveInfo] = useState({ song: '', sourceName: '' })
+  const onLive = useCallback((info: { song: string; sourceName: string }) => setLiveInfo(info), [])
 
   // one controller for the lifetime of the page (the element exists after the first render)
   const getController = useCallback(() => {
@@ -126,6 +130,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // lock screen / media keys
   const cur = state.current
+  const liveSong = cur?.kind === 'live' ? liveInfo.song : ''
+  const liveSource = cur?.kind === 'live' ? liveInfo.sourceName : ''
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
     const ms = navigator.mediaSession
@@ -134,9 +140,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       ms.playbackState = 'none'
       return
     }
+    const text = lockScreenText(cur, { song: liveSong, sourceName: liveSource }, S.player.liveTitle)
     ms.metadata = new MediaMetadata({
-      title: cur.title,
-      artist: cur.subtitle ?? '',
+      title: text.title,
+      artist: text.artist,
       album: S.appName,
       // square and opaque: iOS fills transparent corners with white on the lock screen
       artwork: [
@@ -176,7 +183,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       set('seekbackward', () => c()?.seek((c()?.getState().position ?? 0) - 10))
       set('seekforward', () => c()?.seek((c()?.getState().position ?? 0) + 10))
     }
-  }, [cur])
+  }, [cur, liveSong, liveSource])
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
     navigator.mediaSession.playbackState = !state.current ? 'none' : state.playing ? 'playing' : 'paused'
@@ -211,7 +218,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       {children}
       {/* biome-ignore lint/a11y/useMediaCaption: radio and music, no captions */}
       <audio ref={ref} preload="none" />
-      <PlayerBar />
+      <PlayerBar onLive={onLive} />
     </Ctx.Provider>
   )
 }

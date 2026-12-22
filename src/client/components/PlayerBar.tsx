@@ -14,7 +14,7 @@ import { usePlayer } from './Player'
 const ICON: Record<SourceKind, typeof Music> = { live: Radio, track: Music, voice: Mic }
 
 // The sticky bar of the global player: visible on every page while something is loaded.
-export function PlayerBar() {
+export function PlayerBar({ onLive }: { onLive?: (info: { song: string; sourceName: string }) => void }) {
   const p = usePlayer()
   const cur = p.current
   const live = cur?.kind === 'live'
@@ -30,23 +30,18 @@ export function PlayerBar() {
   // the song of the moment as the tab title and on the lock screen ("Мій ефір · <source>" moves to the second line there)
   const song = live ? cleanIcy(liveQ.data?.title) : ''
   const sourceName = radio.data ? sourceInfo(radio.data).name : ''
+  // the lock screen text is set by the provider (one place sets the metadata, so the order of the effects cannot overwrite the song)
+  useEffect(() => {
+    onLive?.({ song, sourceName })
+  }, [onLive, song, sourceName])
   useEffect(() => {
     if (!live || !song) return
     const before = document.title
     document.title = `${song} · ${S.appName}`
-    if ('mediaSession' in navigator && navigator.mediaSession.metadata) {
-      const m = navigator.mediaSession.metadata
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: song,
-        artist: S.player.liveTitle(sourceName),
-        album: S.appName,
-        artwork: [...m.artwork],
-      })
-    }
     return () => {
       document.title = before
     }
-  }, [live, song, sourceName])
+  }, [live, song])
   if (!cur) return null
 
   const Icon = ICON[cur.kind]
