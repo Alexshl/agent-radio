@@ -35,6 +35,9 @@ const CSP = [
 const tooLarge = (c: Context) => c.json({ error: 'payload_too_large', message: 'Request body is too large' }, 413)
 const limit = (maxSize: number) => bodyLimit({ maxSize, onError: tooLarge })
 
+// The path as it goes to the access log: the token of /invite/<token>, /reset/<token> and /api/auth/link/<token> is hidden.
+export const loggedPath = (path: string) => path.replace(/^(\/(?:invite|reset|api\/auth\/link)\/)[^/]+/, '$1:token')
+
 export function createApp(input: Deps & { fetchStream?: typeof fetch }) {
   const deps = withDefaults(input)
   const app = new Hono()
@@ -50,11 +53,12 @@ export function createApp(input: Deps & { fetchStream?: typeof fetch }) {
     if (deps.config.publicUrl.startsWith('https://')) c.res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   })
 
-  // access log without the query string: stream URLs carry the listen token
+  // access log without the query string (stream URLs carry the listen token) and without the token of an invitation / reset link
   app.use('*', async (c, next) => {
     const started = Date.now()
     await next()
-    if (!process.env.VITEST) console.log(`${c.req.method} ${new URL(c.req.url).pathname} ${c.res.status} ${Date.now() - started}ms`)
+    if (!process.env.VITEST)
+      console.log(`${c.req.method} ${loggedPath(new URL(c.req.url).pathname)} ${c.res.status} ${Date.now() - started}ms`)
   })
 
   app.get('/healthz', (c) => c.json({ ok: true }))

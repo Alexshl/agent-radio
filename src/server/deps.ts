@@ -10,7 +10,7 @@ import { Library } from './library'
 import { LrcLibClient } from './learn/lrclib'
 import { LlmService } from './learn/llm'
 import { SongPreparer } from './learn/prepare'
-import { RateLimiter } from './lib/rate-limit'
+import { ConcurrencyGate, RateLimiter } from './lib/rate-limit'
 import { SecretStore, getAppSecret } from './lib/secrets'
 import { UserLock } from './lib/user-lock'
 import { type Resolver, type Transport, defaultResolver, nodeTransport } from './lib/safe-fetch'
@@ -28,6 +28,13 @@ export interface Deps {
   tts: Pick<TtsService, 'makeClip'> & Partial<Pick<TtsService, 'synthesize'>>
   limiter: RateLimiter
   authLimiter?: RateLimiter
+  // sign-in limits besides authLimiter (IP + email): per address (an IPv6 /64 counts as one) and per email across addresses
+  loginIpLimiter?: RateLimiter
+  loginEmailLimiter?: RateLimiter
+  // wrong-password attempts when changing the password, per user
+  passwordLimiter?: RateLimiter
+  // password hash checks running at once (sign-in, password change)
+  passwordGate?: ConcurrencyGate
   media?: MediaTools
   library?: Library
   registry?: TtsRegistry
@@ -70,6 +77,12 @@ export function withDefaults(d: Deps): FullDeps {
     learnPrep: d.learnPrep ?? new SongPreparer(d.db, llm, new LrcLibClient(d.fetchImpl)),
     // 10 login attempts per IP + email per 15 minutes
     authLimiter: d.authLimiter ?? new RateLimiter(10, 15 * 60_000),
+    // 60 per IP (a household behind one address), 100 per email across all addresses: ten times the pair limit, so a stranger needs
+    // many addresses to lock an owner out, and one address alone never can (it is cut at 60 first)
+    loginIpLimiter: d.loginIpLimiter ?? new RateLimiter(60, 15 * 60_000),
+    loginEmailLimiter: d.loginEmailLimiter ?? new RateLimiter(100, 15 * 60_000),
+    passwordLimiter: d.passwordLimiter ?? new RateLimiter(10, 15 * 60_000),
+    passwordGate: d.passwordGate ?? new ConcurrencyGate(4, 8),
     media: d.media ?? new FfmpegMedia(d.config.ffmpegBin, d.config.ffprobeBin),
     library: d.library ?? new Library(d.db, d.config),
     registry: d.registry ?? new TtsRegistry(d.db, d.config, secrets, d.fetchImpl),
