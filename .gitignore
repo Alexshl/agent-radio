@@ -10,3 +10,4 @@ scripts/local/
 .claude/
 .deploy/
 .env.staging
+.tmp/

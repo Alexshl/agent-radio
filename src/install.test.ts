@@ -68,3 +68,19 @@ describe('install.sh CLAUDE.md rule', () => {
     expect(readFileSync(join(home, '.claude/CLAUDE.md'), 'utf8')).toBe(first)
   })
 })
+
+describe('install.sh config', () => {
+  it('a repeated run keeps AGENT_RADIO_SESSION (and the key), an environment value replaces it', async () => {
+    const conf = join(home, '.config/agent-radio/env')
+    await install({})
+    writeFileSync(conf, `${readFileSync(conf, 'utf8')}AGENT_RADIO_SESSION='my work'\n`)
+    await install({ AGENT_RADIO_KEY: '' })
+    let text = readFileSync(conf, 'utf8')
+    expect(text).toContain("AGENT_RADIO_SESSION='my work'")
+    expect(text).toContain("AGENT_RADIO_KEY='ar_test'")
+    await install({ AGENT_RADIO_SESSION: 'other' })
+    text = readFileSync(conf, 'utf8')
+    expect(text).toContain("AGENT_RADIO_SESSION='other'")
+    expect(text).not.toContain('my work')
+  })
+})

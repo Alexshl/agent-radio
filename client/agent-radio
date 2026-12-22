@@ -217,7 +217,13 @@ common_errors() {
       exit 1
       ;;
     429)
-      echo "agent-radio: skipped (rate limited)"
+      # the error code tells which limit it was
+      case $(printf '%s' "$HTTP_BODY" | jget error) in
+        busy) echo "agent-radio: skipped (rate limited: another message of yours is still being processed, try again in a few seconds)" ;;
+        user_limit) echo "agent-radio: skipped (rate limited: the hourly message limit is reached)" ;;
+        rate_limited) echo "agent-radio: skipped (rate limited: too many requests per minute)" ;;
+        *) echo "agent-radio: skipped (rate limited)" ;;
+      esac
       exit 0
       ;;
     502 | 503 | 504)
