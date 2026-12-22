@@ -5,8 +5,8 @@ export const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
 
 export interface SourceLike {
   readyState: number
-  onerror: ((ev: unknown) => void) | null
-  onopen: ((ev: unknown) => void) | null
+  onerror: ((ev: Event) => void) | null
+  onopen: ((ev: Event) => void) | null
   addEventListener(type: string, listener: () => void): void
   close(): void
 }
@@ -47,7 +47,7 @@ export class LiveConnection {
       if (es.readyState !== CLOSED || this.timer) return
       es.close()
       this.onClosed()
-      const delay = RETRY_DELAYS_MS[Math.min(this.attempts, RETRY_DELAYS_MS.length - 1)]
+      const delay = RETRY_DELAYS_MS[Math.min(this.attempts, RETRY_DELAYS_MS.length - 1)] ?? 30000
       this.attempts++
       this.timer = this.timers.set(() => {
         this.timer = null

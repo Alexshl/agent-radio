@@ -10,7 +10,9 @@ import { LANGS, LANG_NAMES, S } from '../i18n'
 import type { Lang } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { LearnTab } from './AdminLearn'
-import { fmtBytes, fmtDate, fmtDb, fmtRate, fmtWhen, initials } from '../lib/format'
+import { scanNotice, type ScanKept } from '../lib/scan-notice'
+import { limitOptions } from '../lib/message-limit'
+import { fmtBytes, fmtDate, fmtDateTime, fmtDb, fmtRate, fmtWhen, initials } from '../lib/format'
 
 type Tab = 'users' | 'tts' | 'llm' | 'learn' | 'lib' | 'presets' | 'server'
 const WHEN = { today: S.common.today, yesterday: S.common.yesterday, never: S.common.never }
@@ -351,7 +353,17 @@ const PROVIDER_DESC: Record<string, string> = {
   openai: S.admin.tts.descOpenai,
   gemini: S.admin.tts.descGemini,
 }
-const LANG_TAG: Record<string, string> = { uk: 'uk-UA', ru: 'ru-RU', en: 'en', multi: '' }
+const LANG_TAG: Record<string, string> = {
+  uk: 'uk-UA',
+  ru: 'ru-RU',
+  en: 'en',
+  lv: 'lv-LV',
+  et: 'et-EE',
+  lt: 'lt-LT',
+  de: 'de-DE',
+  sv: 'sv-SE',
+  multi: '',
+}
 
 function ProviderRow({ p, voices }: { p: TtsData['providers'][number]; voices: TtsData['voices'] }) {
   const qc = useQueryClient()
@@ -1085,12 +1097,12 @@ function TtsTab() {
               <select
                 id="ar-lim"
                 className="inp"
-                value={[20, 60, 0].includes(limit) ? limit : 60}
+                value={limit}
                 onChange={(e) => setS.mutate({ messageLimitPerHour: Number(e.target.value) })}
               >
-                {[60, 20, 0].map((n) => (
+                {limitOptions(limit).map((n) => (
                   <option key={n} value={n}>
-                    {S.admin.tts.limits[n]}
+                    {S.admin.tts.limits[n] ?? S.admin.tts.limitN(n)}
                   </option>
                 ))}
               </select>
@@ -1138,7 +1150,7 @@ interface LibStatus {
   total: number
   totalSize: number
   scanning: boolean
-  lastScan: { added: number; updated: number; removed: number } | null
+  lastScan: ({ added: number; updated: number; removed: number } & ScanKept) | null
   disk: { freeBytes: number; totalBytes: number } | null
 }
 
@@ -1151,7 +1163,7 @@ function LibTab() {
     refetchInterval: (query) => (query.state.data?.scanning ? 1500 : 15_000),
   })
   const rescan = useMutation({
-    mutationFn: () => post('/admin/library/rescan'),
+    mutationFn: (force: boolean) => post(force ? '/admin/library/rescan?force=1' : '/admin/library/rescan'),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-lib'] }),
     onError: fail,
   })
@@ -1165,6 +1177,7 @@ function LibTab() {
   if (q.isLoading) return <Loading />
   if (q.isError || !q.data) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />
   const l = q.data
+  const notice = scanNotice(l.lastScan)
   const low = l.disk ? l.disk.freeBytes < 2 * 1024 ** 3 || l.disk.freeBytes / l.disk.totalBytes < 0.05 : false
   return (
     <section className="card">
@@ -1180,10 +1193,33 @@ function LibTab() {
           </div>
         </div>
         <span className={`bdg${l.scanning ? '' : ' t-success'}`}>{l.scanning ? S.admin.lib.scanning : S.admin.lib.ready}</span>
-        <button type="button" className="btn sm" disabled={l.scanning || rescan.isPending} onClick={() => rescan.mutate()}>
+        <button type="button" className="btn sm" disabled={l.scanning || rescan.isPending} onClick={() => rescan.mutate(false)}>
           {S.admin.lib.rescan}
         </button>
       </div>
+      {notice && (
+        <div className="ar-prov">
+          <div className="grow" style={{ flex: 1 }}>
+            <div className="muted" style={{ fontSize: 12 }} role="status">
+              {notice.reason === 'walk_failed'
+                ? S.admin.lib.keptWalkFailed(notice.kept)
+                : notice.reason === 'empty'
+                  ? S.admin.lib.keptEmpty(notice.kept)
+                  : S.admin.lib.keptMany(notice.kept)}
+            </div>
+          </div>
+          {notice.canForce && (
+            <button
+              type="button"
+              className="btn sm danger"
+              disabled={l.scanning || rescan.isPending}
+              onClick={() => confirm(S.admin.lib.forceConfirm(notice.kept)) && rescan.mutate(true)}
+            >
+              {S.admin.lib.forceRescan}
+            </button>
+          )}
+        </div>
+      )}
       <div className="ar-prov">
         <div className="grow" style={{ flex: 1 }}>
           <div style={{ fontWeight: 600 }}>{S.admin.lib.disk}</div>
@@ -1289,7 +1325,7 @@ function PresetsTab() {
   if (q.isLoading) return <Loading />
   if (q.isError || !q.data) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />
   const badge = (p: PresetRow) => {
-    const when = p.checkedAt ? `${S.admin.presets.checkedAt} ${new Date(p.checkedAt).toLocaleString()}` : undefined
+    const when = p.checkedAt ? `${S.admin.presets.checkedAt} ${fmtDateTime(p.checkedAt)}` : undefined
     if (p.status === 'ok')
       return (
         <span className="bdg t-success" title={when}>
@@ -1370,7 +1406,7 @@ function PresetsTab() {
             </div>
             {p.checkedAt && (
               <div className="muted" style={{ fontSize: 12 }}>
-                {S.admin.presets.checkedAt} {new Date(p.checkedAt).toLocaleString()}
+                {S.admin.presets.checkedAt} {fmtDateTime(p.checkedAt)}
               </div>
             )}
           </div>

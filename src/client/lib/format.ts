@@ -31,9 +31,12 @@ export const fmtRate = (v: number) => `${rateFmt.format(Math.round(v * 100) / 10
 // signed dB for the mix sliders: "+4 dB", "−8 dB", "0 dB" (real minus sign)
 export const fmtDb = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)} dB`
 
-export const fmtTime = (iso: string) => timeFmt.format(new Date(iso))
+export const fmtTime = (iso: string | number) => timeFmt.format(new Date(iso))
 
-export const fmtDate = (iso: string) => dateFmt.format(new Date(iso))
+export const fmtDate = (iso: string | number) => dateFmt.format(new Date(iso))
+
+// '06.11.2026, 09:41' (date and time in the interface language, not the browser's)
+export const fmtDateTime = (iso: string | number) => `${fmtDate(iso)}, ${fmtTime(iso)}`
 
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
 

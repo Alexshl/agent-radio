@@ -394,11 +394,6 @@ select.inp {
 .ar-prov .grow {
   min-width: 0;
 }
-.ar-fieldrow {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .ar-err {
   color: var(--danger);
   font-size: 12.5px;

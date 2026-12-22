@@ -96,7 +96,7 @@ describe('PlayerController', () => {
       audio.hold = true
       ctl.start(track('1'))
       ctl.pause()
-      audio.held[0].reject(abort())
+      audio.held[0]?.reject(abort())
       await tick()
       expect(onError).not.toHaveBeenCalled()
       expect(ctl.getState()).toMatchObject({ current: { key: 'track:1' }, playing: false, loading: false })
@@ -107,7 +107,7 @@ describe('PlayerController', () => {
       audio.hold = true
       ctl.start(track('1'))
       ctl.pause()
-      audio.held[0].resolve()
+      audio.held[0]?.resolve()
       await tick()
       expect(ctl.getState()).toMatchObject({ playing: false, loading: false })
     })

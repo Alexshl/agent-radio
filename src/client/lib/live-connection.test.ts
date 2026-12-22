@@ -3,8 +3,8 @@ import { LiveConnection, RETRY_DELAYS_MS, type SourceLike } from './live-connect
 
 class FakeSource implements SourceLike {
   readyState = 1
-  onerror: ((ev: unknown) => void) | null = null
-  onopen: ((ev: unknown) => void) | null = null
+  onerror: ((ev: Event) => void) | null = null
+  onopen: ((ev: Event) => void) | null = null
   closed = false
   handlers = new Map<string, () => void>()
   addEventListener(type: string, fn: () => void) {
@@ -62,11 +62,11 @@ describe('LiveConnection', () => {
     const t = setup()
     t.conn.start()
     first(t).readyState = 0
-    first(t).onerror?.(null)
+    first(t).onerror?.(new Event('error'))
     expect(t.queue).toHaveLength(0)
-    first(t).onopen?.(null)
+    first(t).onopen?.(new Event('open'))
     expect(t.onRecovered).toHaveBeenCalledTimes(1)
-    first(t).onopen?.(null)
+    first(t).onopen?.(new Event('open'))
     expect(t.onRecovered).toHaveBeenCalledTimes(1)
     expect(t.sources).toHaveLength(1)
   })
@@ -75,20 +75,20 @@ describe('LiveConnection', () => {
     const t = setup()
     t.conn.start()
     for (let i = 0; i < RETRY_DELAYS_MS.length + 2; i++) {
-      const s = (t.sources[t.sources.length - 1] as FakeSource)
+      const s = t.sources[t.sources.length - 1] as FakeSource
       s.readyState = 2
-      s.onerror?.(null)
+      s.onerror?.(new Event('error'))
       expect(t.queue).toHaveLength(1)
       expect(t.queue[0]?.ms).toBe(RETRY_DELAYS_MS[Math.min(i, RETRY_DELAYS_MS.length - 1)])
       t.queue.shift()?.fn()
     }
     expect(t.onClosed).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 2)
-    const last = (t.sources[t.sources.length - 1] as FakeSource)
-    last.onopen?.(null)
+    const last = t.sources[t.sources.length - 1] as FakeSource
+    last.onopen?.(new Event('open'))
     expect(t.onRecovered).toHaveBeenCalledTimes(1)
     // the pause starts again after a successful open
     last.readyState = 2
-    last.onerror?.(null)
+    last.onerror?.(new Event('error'))
     expect(t.queue[0]?.ms).toBe(RETRY_DELAYS_MS[0])
   })
 
@@ -96,7 +96,7 @@ describe('LiveConnection', () => {
     const t = setup()
     t.conn.start()
     first(t).readyState = 2
-    first(t).onerror?.(null)
+    first(t).onerror?.(new Event('error'))
     t.conn.stop()
     expect(t.queue).toHaveLength(0)
     t.conn.start()
@@ -112,9 +112,9 @@ describe('LiveConnection', () => {
     t.conn.start()
     const old = first(t)
     old.readyState = 2
-    old.onerror?.(null)
+    old.onerror?.(new Event('error'))
     t.queue.shift()?.fn()
-    old.onerror?.(null)
+    old.onerror?.(new Event('error'))
     expect(t.queue).toHaveLength(0)
   })
 })
