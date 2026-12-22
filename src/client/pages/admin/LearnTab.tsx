@@ -1,13 +1,13 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, del, get, post, put } from '../api/client'
-import { useMe } from '../api/hooks'
-import { useToast } from '../components/Toast'
-import { ErrorBox, Loading, Switch, useErrorToast } from '../components/ui'
-import { LANGS, LANG_NAMES, S } from '../i18n'
-import type { Lang } from '../i18n'
-import { fmtDate } from '../lib/format'
-import { bulkPercent, mergeSongs, noteLangs, placeholderChip, syncPromptText } from '../lib/learn-admin'
+import { ApiError, del, get, post, put } from '../../api/client'
+import { useMe } from '../../api/hooks'
+import { useToast } from '../../components/Toast'
+import { ErrorBox, Loading, Switch, useErrorToast } from '../../components/ui'
+import { LANGS, LANG_NAMES, S } from '../../i18n'
+import type { Lang } from '../../i18n'
+import { fmtDate } from '../../lib/format'
+import { bulkPercent, mergeSongs, noteLangs, placeholderChip, syncPromptText } from '../../lib/learn-admin'
 
 interface PromptState {
   prompt: string
