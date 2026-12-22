@@ -13,7 +13,11 @@
 #
 # Steps 2 and 4 need to control the stack: set ACCEPT_COMPOSE to the docker compose command of THAT stack
 # (scripts/deploy.sh staging does). Without it they are reported as SKIPPED and the run counts as failed (ACCEPT_ALLOW_PARTIAL=1 accepts that).
-# The test is disruptive (it recreates the app and restarts the engine, which cuts listeners): never point it at production.
+# The test is disruptive (it recreates the app and restarts the engine, which cuts listeners): never point it at production. It refuses
+# when ACCEPT_PROJECT is missing or is `agent-radio`, when ACCEPT_COMPOSE names that project, when the address is the production one (port or
+# PUBLIC_URL of the production .env, ACCEPT_PROD_ENV overrides its place) or the station's listen URL is https (a TLS front is not a test stack;
+# ACCEPT_ALLOW_HTTPS=1 for a test stack that has one). The key is only sent through curl's stdin config, never in an argument.
+# What it changes (learn mode, the test playlist, lyrics / notes rows of three tracks, the levels) is put back in the EXIT trap, also after an error.
 # Needs: bash, curl, python3 (+ the agent-radio CLI of this checkout). Exit code 0 = all steps passed.
 set -uo pipefail
 
@@ -26,7 +30,20 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 CLI="$HERE/client/agent-radio"
 PROBE="$HERE/scripts/stream-probe.py"
 COMPOSE=${ACCEPT_COMPOSE:-}
-[ "${ACCEPT_PROJECT:-}" = agent-radio ] && { echo 'refusing to run against the production project (agent-radio)' >&2; exit 2; }
+# shellcheck source=scripts/lib.sh
+. "$HERE/scripts/lib.sh"
+refuse() { echo "acceptance: refusing to run: $*" >&2; exit 2; }
+[ -n "${ACCEPT_PROJECT:-}" ] || refuse 'ACCEPT_PROJECT is not set (the compose project of the stack under test; it must not be agent-radio)'
+[ "$ACCEPT_PROJECT" != agent-radio ] || refuse 'this is the production project (agent-radio)'
+case " $COMPOSE " in *" -p agent-radio "*) refuse 'ACCEPT_COMPOSE targets the production project (agent-radio)' ;; esac
+PROD_ENV=${ACCEPT_PROD_ENV:-$MAIN/.env}
+prod_public=$(sed -n 's/^PUBLIC_URL=//p' "$PROD_ENV" 2>/dev/null | tail -n 1 | sed "s#/*\$##")
+prod_port=$(sed -n 's/^PORT=//p' "$PROD_ENV" 2>/dev/null | tail -n 1)
+prod_port=${prod_port:-8790}
+case $BASE in *://*) base_authority=${BASE#*://} ;; *) base_authority=$BASE ;; esac
+base_authority=${base_authority%%/*}
+[ -z "$prod_public" ] || [ "$BASE" != "$prod_public" ] || refuse "$BASE is the PUBLIC_URL of the production .env"
+[ "${base_authority##*:}" != "$prod_port" ] || [ "$base_authority" = "${base_authority##*:}" ] || refuse "port $prod_port is the production port of $PROD_ENV"
 export AGENT_RADIO_URL=$BASE AGENT_RADIO_KEY=$KEY AGENT_RADIO_SESSION=acceptance AGENT_RADIO_CONFIG=/dev/null
 
 WORK=$(mktemp -d)
@@ -38,7 +55,9 @@ pass() { log "PASS  $*"; STEPS+=("PASS  $*"); }
 fail() { log "FAIL  $*"; STEPS+=("FAIL  $*"); FAILS=$((FAILS + 1)); }
 skip() { log "SKIP  $*"; STEPS+=("SKIP  $*"); [ "${ACCEPT_ALLOW_PARTIAL:-0}" = 1 ] || FAILS=$((FAILS + 1)); }
 
-api() { curl -sS -m 20 -H "Authorization: Bearer $KEY" "$@"; }
+# the key goes to curl through its config on stdin, so it never shows up in the process list
+authcurl() { printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - "$@"; }
+api() { authcurl -sS -m 20 "$@"; }
 jfield() { python3 -c 'import json,sys
 try:
     v = json.load(sys.stdin)
@@ -73,6 +92,9 @@ say_wait() { "$CLI" say --wait "$1" 2>&1; }
 ORIG_LEVELS=""
 cleanup() {
   [ -n "$LISTEN_PID" ] && kill "$LISTEN_PID" 2>/dev/null
+  if [ "${LEARN_TOUCHED:-0}" = 1 ] && [ -n "${ORIG_LEARN:-}" ] && [ -n "$COMPOSE" ]; then
+    learn_ctl restore "$(printf '%s' "$ORIG_LEARN" | base64 -w0)" >/dev/null 2>&1
+  fi
   if [ -n "$ORIG_LEVELS" ] && [ -n "$COMPOSE" ]; then
     appjs "
 import Database from 'better-sqlite3'
@@ -94,6 +116,10 @@ STATUS=$(api "$BASE/api/status") || { echo "cannot reach $BASE/api/status" >&2; 
 LISTEN_URL=$(printf '%s' "$STATUS" | jfield station.listenUrl)
 [ -n "$LISTEN_URL" ] || { echo 'no listen URL in /api/status' >&2; exit 2; }
 STATION_ID=$(printf '%s' "$STATUS" | jfield station.id)
+case $LISTEN_URL in
+  https://*) [ "${ACCEPT_ALLOW_HTTPS:-0}" = 1 ] || refuse "the station's listen URL is https ($(printf '%s' "$LISTEN_URL" | sed 's#^\(https://[^/]*\).*#\1#')): that looks like a production address" ;;
+esac
+[ -z "$prod_public" ] || [ "${LISTEN_URL%%/stream/*}" != "$prod_public" ] || refuse "the station's listen URL points to the PUBLIC_URL of the production .env"
 log "station $STATION_ID, stream $(printf '%s' "$LISTEN_URL" | sed 's/?k=.*//')"
 if [ -n "$COMPOSE" ]; then
   log 'warming up the voice (the first synthesis may download the model) ...'
@@ -188,7 +214,7 @@ if [ "$(printf '%s' "$S" | jfield listening)" = true ] && [ "$(printf '%s' "$S" 
 else
   fail "status during the grace window: $S"
 fi
-HOLD=$(curl -sS -m 20 -w '\n%{http_code}' -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+HOLD=$(authcurl -sS -m 20 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
   -d '{"session":"acceptance","text":"Приймальний тест: повідомлення чекало на слухача."}' "$BASE/api/say")
 HOLD_CODE=$(printf '%s' "$HOLD" | tail -n 1)
 HOLD_BODY=$(printf '%s' "$HOLD" | sed '$d')
@@ -283,17 +309,24 @@ log '--- 6. learn mode'
 # one script for the app container: ACTION = on | off | state | restore (the db and the engine are driven directly, the app scheduler does the rest)
 LEARN_JS=$(cat <<'JS'
 import Database from 'better-sqlite3'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 const db = new Database('/data/radio.db')
 const st = db.prepare('select s.id, s.user_id, s.source, u.learn_mode, u.learn_every from stations s join users u on u.id = s.user_id where s.id = ?').get(STATION)
 const engine = async (path, body) => (await fetch('http://liquidsoap:8080' + path, { method: 'POST', body: JSON.stringify(body) })).ok
 const m3u = '/shared/playlists/' + st.id + '.m3u'
+const SNAP = '/data/acceptance-learn-orig.json'
 if (ACTION === 'on') {
   const tracks = db.prepare('select path from tracks order by path limit 3').all()
   if (tracks.length < 2) { console.log('NOTRACKS'); process.exit(0) }
   mkdirSync('/shared/playlists', { recursive: true })
   writeFileSync(m3u, tracks.map((t) => '/music/' + t.path).join('\n') + '\n')
   const now = new Date().toISOString()
+  // keep the rows of these tracks that the test overwrites below (on the data volume: the app is recreated during the test); restore puts them back
+  if (!existsSync(SNAP)) {
+    const ids = db.prepare('select id from tracks order by path limit 3').all().map((t) => t.id)
+    const q = ids.map(() => '?').join(',')
+    writeFileSync(SNAP, JSON.stringify({ ids, lyrics: db.prepare('select * from song_lyrics where track_id in (' + q + ')').all(...ids), notes: db.prepare('select * from song_notes where track_id in (' + q + ')').all(...ids) }))
+  }
   db.prepare('delete from playlist_tracks where playlist_id = ?').run('acceptance-learn')
   db.prepare('delete from playlists where id = ?').run('acceptance-learn')
   db.prepare("insert into playlists (id, user_id, name, order_mode, created_at, updated_at) values ('acceptance-learn', ?, 'acceptance learn', 'shuffle', ?, ?)").run(st.user_id, now, now)
@@ -330,6 +363,22 @@ if (ACTION === 'on') {
   db.prepare('update users set learn_mode = ?, learn_every = ? where id = ?').run(o.learn_mode, o.learn_every, st.user_id)
   db.prepare('delete from playlist_tracks where playlist_id = ?').run('acceptance-learn')
   db.prepare('delete from playlists where id = ?').run('acceptance-learn')
+  if (existsSync(SNAP)) {
+    const snap = JSON.parse(readFileSync(SNAP, 'utf8'))
+    const put = (table, rows) => {
+      for (const r of rows) {
+        const cols = Object.keys(r)
+        db.prepare('insert or replace into ' + table + ' (' + cols.join(',') + ') values (' + cols.map(() => '?').join(',') + ')').run(...cols.map((c) => r[c]))
+      }
+    }
+    for (const id of snap.ids) {
+      db.prepare('delete from song_lyrics where track_id = ?').run(id)
+      db.prepare('delete from song_notes where track_id = ?').run(id)
+    }
+    put('song_lyrics', snap.lyrics)
+    put('song_notes', snap.notes)
+    rmSync(SNAP)
+  }
   await engine('/music/flush', { id: st.id })
   console.log('OK')
 } else if (ACTION === 'orig') {
@@ -338,10 +387,13 @@ if (ACTION === 'on') {
 JS
 )
 learn_ctl() { appjs "const ACTION='$1'; const STATION='$STATION_ID'; const ORIG='${2:-}'; $LEARN_JS" 2>&1 | tail -n 1; }
+ORIG_LEARN=""
+LEARN_TOUCHED=0
 if [ -z "$COMPOSE" ]; then
   skip 'learn mode (ACCEPT_COMPOSE not set)'
 else
   ORIG_LEARN=$(learn_ctl orig)
+  LEARN_TOUCHED=1 # from here the EXIT trap puts the learn state back
   # a listener first: with nobody listening the scheduler queues songs without intros (no model calls)
   listener 160 s6 --min-bytes 2000000 --max-gap 4
   wait_listeners min 15 || log "note: the listener is not counted yet"
@@ -385,6 +437,7 @@ else
       fail "could not switch learn mode off: $OFF"
     fi
     [ -n "$ORIG_LEARN" ] && learn_ctl restore "$(printf '%s' "$ORIG_LEARN" | base64 -w0)" >/dev/null
+    LEARN_TOUCHED=0
   fi
 fi
 

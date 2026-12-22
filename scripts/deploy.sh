@@ -3,7 +3,7 @@
 #
 #   scripts/deploy.sh staging                 build THIS checkout into the staging stack, run the acceptance test, stamp the commit on PASS
 #   scripts/deploy.sh prod [options]          the production deploy (only from the main checkout, only a commit that passed staging)
-#   scripts/deploy.sh rollback                prod: put the previous app image back
+#   scripts/deploy.sh rollback                prod: put the previous app image back (the app image ONLY, see the message it prints)
 #
 # prod options:
 #   --allow-listener-drop   needed when a service that carries the stream (front, icecast, liquidsoap) has to restart: listeners are cut once
@@ -13,32 +13,32 @@
 # Two stacks, never mixed: staging = compose project `agent-radio-staging` (volumes agent-radio-staging_*, port 127.0.0.1:8796, .env.staging),
 # prod = project `agent-radio` (port 8790, .env). Each mode only ever talks to its own project.
 # Shared state lives in <main checkout>/.deploy/ (git-ignored): staging pass stamps, the staging API key, what prod runs.
+# One lock (.deploy/deploy.lock) covers staging, prod and rollback: a second run stops at once. The acceptance test runs inside the lock.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-MAIN=$(dirname "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)")
+# shellcheck source=scripts/lib.sh
+. "$HERE/scripts/lib.sh" # say, dc, app_node, file_hash, load_target; MAIN = the main checkout
 STATE="$MAIN/.deploy"
 MODE=${1:-}
 [ $# -gt 0 ] && shift
 
-say() { printf '%s\n' "$*"; }
 die() { printf 'deploy: %s\n' "$*" >&2; exit 1; }
 banner() { printf '\n########################################################################\n# %s\n########################################################################\n\n' "$*"; }
 
 [ -z "$MODE" ] && die 'usage: scripts/deploy.sh staging | prod [--allow-listener-drop] [--smoke-say] [--dry-run] | rollback'
 mkdir -p "$STATE"
 
+command -v flock >/dev/null 2>&1 || die 'flock is required (util-linux)'
+exec 8>"$STATE/deploy.lock"
+flock -n 8 || die "another deploy, staging run or rollback is running (lock $STATE/deploy.lock): wait for it to finish"
+
 # Where the stacks run. Without <main checkout>/.deploy/target: the local Docker, ports on 127.0.0.1. With it (git-ignored, local):
 #   DOCKER_HOST=ssh://user@host     every docker / compose call of this script goes to that host (images are built there)
 #   TARGET_ADDR=host                the address the stacks publish their ports on (health checks, acceptance, smoke)
 # The compose file bind-mounts liquidsoap/ and deploy/ from the checkout, and staging its music folder: on a remote Docker those paths are read
 # on the remote host, so they are mirrored there at the same absolute paths before every deploy (remote_sync).
-if [ -f "$STATE/target" ]; then
-  # shellcheck disable=SC1091
-  . "$STATE/target"
-  export DOCKER_HOST
-fi
-HOSTADDR=${TARGET_ADDR:-127.0.0.1}
+load_target "$STATE"
 remote_ssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${DOCKER_HOST#ssh://}" "$@"; }
 remote_sync() { # <dir>...: mirror these local folders to the same path on the Docker host (no-op for the local Docker)
   case "${DOCKER_HOST:-}" in ssh://*) ;; *) return 0 ;; esac
@@ -66,12 +66,6 @@ case "$MODE" in
     ;;
   *) die "unknown mode: $MODE" ;;
 esac
-
-# every compose call of this script goes through here: one project, one env file, one compose file
-dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$HERE/compose.yaml" "$@"; }
-
-# the app container talks to its own stack only: run a node snippet inside it
-app_node() { dc exec -T app node --input-type=module -e "$1"; }
 
 wait_http() { # <url> <seconds> <label>
   local end=$((SECONDS + $2))
@@ -121,7 +115,6 @@ APP_SECRET=$(openssl rand -hex 24)
 ICECAST_SOURCE_PASSWORD=$(openssl rand -hex 12)
 ICECAST_ADMIN_PASSWORD=$(openssl rand -hex 12)
 MUSIC_DIR=$music
-TTS_PROVIDER=piper
 TTS_VOICE=uk_UA-mykyta-high
 TTS_LANG=uk
 # the heavy local-voices sidecar stays off here (RAM)
@@ -173,7 +166,8 @@ deploy_staging() {
   wait_healthy
   staging_key
   # a station with some music (silence otherwise), best effort
-  curl -fsS -m 10 -X PUT -H "Authorization: Bearer $(cat "$STATE/staging-api-key")" -H 'Content-Type: application/json' \
+  # the key goes to curl through stdin (-K -), not into the argument list
+  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$STATE/staging-api-key")" | curl -fsS -m 10 -K - -X PUT -H 'Content-Type: application/json' \
     -d '{"type":"playlist","dir":"sample"}' "http://$HOSTADDR:$PORT/api/station/source" >/dev/null 2>&1 || say '(sample playlist not set; the station plays silence)'
 
   local log="$STATE/acceptance-$(git -C "$HERE" rev-parse --short HEAD).log"
@@ -202,6 +196,32 @@ need_prod_checkout() {
 }
 
 APP_IMAGE=agent-radio-app
+KEEP_IMAGES=${DEPLOY_KEEP_IMAGES:-3} # app images tagged by commit that stay on the host
+
+# Rollback images. Every deployed app image is tagged with its commit (12 characters). `previous` is the version a rollback restores: the
+# last version that PASSED its smoke check. It is only ever set from an image whose own smoke check passed (prod-state says smoke=ok), so a failed
+# deploy, or a second deploy on top of a failed one, never replaces it with a broken version.
+commit_tag() { printf '%s' "${1:0:12}"; }
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+commit_tags() { # the commit tags of the app image, newest first
+  local t
+  for t in $(docker image ls "$APP_IMAGE" --format '{{.Tag}}'); do
+    [[ $t =~ ^[0-9a-f]{12}$ ]] && printf '%s %s\n' "$(docker image inspect -f '{{.Created}}' "$APP_IMAGE:$t")" "$t"
+  done | sort -r | cut -d' ' -f2
+}
+prune_images() { # keep the newest KEEP_IMAGES commit tags; never remove an image that a container uses or that latest / previous point to
+  local keep_ids c t n=0 id
+  keep_ids=" $(image_id "$APP_IMAGE:latest") $(image_id "$APP_IMAGE:previous") "
+  for c in $(docker ps -a --format '{{.Image}}'); do keep_ids+="$(image_id "$c") "; done
+  for t in $(commit_tags); do
+    n=$((n + 1))
+    [ "$n" -gt "$KEEP_IMAGES" ] || continue
+    id=$(image_id "$APP_IMAGE:$t")
+    case $keep_ids in *" $id "*) continue ;; esac
+    docker rmi "$APP_IMAGE:$t" >/dev/null 2>&1 && say "removed the old app image $APP_IMAGE:$t"
+  done
+  return 0
+}
 
 service_hash_changed() { # <service>: 0 when compose would recreate it (config hash differs from the running container; a missing container counts)
   local svc=$1 want have cid
@@ -212,8 +232,10 @@ service_hash_changed() { # <service>: 0 when compose would recreate it (config h
   [ "$want" != "$have" ]
 }
 
-file_hash() { sha256sum "$1" | cut -d' ' -f1; }
-state_value() { sed -n "s/^$1=//p" "$STATE/prod-state" 2>/dev/null | tail -n 1; }
+state_value() { { sed -n "s/^$1=//p" "$STATE/prod-state" 2>/dev/null || true; } | tail -n 1; }
+write_state() { # <sha> <smoke: pending|ok> <liquidsoap hash> <caddyfile hash>
+  printf 'sha=%s\nsmoke=%s\nliquidsoap=%s\ncaddyfile=%s\n' "$1" "$2" "$3" "$4" >"$STATE/prod-state"
+}
 
 deploy_prod() {
   need_prod_checkout
@@ -259,19 +281,34 @@ deploy_prod() {
   fi
   [ $dry = 1 ] && { say 'dry run: nothing changed.'; exit 0; }
 
-  # ---- backup, keep the previous image
+  # ---- backup, remember the running image
   if [ -n "$(dc ps -q --status running app 2>/dev/null)" ]; then
-    (cd "$HERE" && COMPOSE_PROJECT_NAME=$PROJECT "$HERE/scripts/backup.sh")
+    PROJECT=$PROJECT ENV_FILE=$ENV_FILE "$HERE/scripts/backup.sh" # a failed backup (or integrity check) stops the deploy
   else
     say 'backup skipped: the app is not running on this host yet (first deploy there)'
   fi
-  if docker image inspect "$APP_IMAGE:latest" >/dev/null 2>&1; then
-    docker tag "$APP_IMAGE:latest" "$APP_IMAGE:previous"
-    say "previous app image kept as $APP_IMAGE:previous"
+  # the image that runs now: keep it under its commit, and as `previous` when it is a good one (it passed its own smoke check; after a failed
+  # deploy that was not rolled back the running image is not a good one to go back to, and `previous` stays as it was)
+  local old_sha old_smoke
+  old_sha=$(state_value sha)
+  old_smoke=$(state_value smoke)
+  if [ -n "$old_sha" ] && docker image inspect "$APP_IMAGE:latest" >/dev/null 2>&1; then
+    docker tag "$APP_IMAGE:latest" "$APP_IMAGE:$(commit_tag "$old_sha")"
+    if [ "$old_sha" = "$SHA" ]; then
+      say "the running version is this commit again: $APP_IMAGE:previous is left as it was"
+    elif [ "${old_smoke:-ok}" = ok ]; then
+      docker tag "$APP_IMAGE:latest" "$APP_IMAGE:previous"
+      say "previous app image kept as $APP_IMAGE:previous ($(commit_tag "$old_sha"))"
+    else
+      say "the running version ($(commit_tag "$old_sha")) never passed its smoke check: $APP_IMAGE:previous is left as it was"
+    fi
   fi
 
   # ---- apply: services that carry the stream first, then the app, then the front (the front takes the port the app used to publish)
   dc build app
+  docker tag "$APP_IMAGE:latest" "$APP_IMAGE:$(commit_tag "$SHA")"
+  # from here `latest` is the new, unproven image: if anything below dies, the state must say so (the config hashes stay as they were)
+  write_state "$SHA" pending "$(state_value liquidsoap)" "$(state_value caddyfile)"
   local d
   for d in "${drop[@]:-}"; do
     [ -n "$d" ] && [ "$d" != front ] && dc up -d --no-deps --force-recreate "$d"
@@ -292,7 +329,7 @@ deploy_prod() {
   fi
   wait_healthy
   # record what is running now, even if a smoke check fails below (otherwise the next deploy sees phantom config changes)
-  printf 'sha=%s\nliquidsoap=%s\ncaddyfile=%s\n' "$SHA" "$liq_now" "$caddy_now" >"$STATE/prod-state"
+  write_state "$SHA" pending "$liq_now" "$caddy_now"
 
   # ---- smoke
   local url
@@ -306,7 +343,7 @@ deploy_prod() {
       say 'smoke: the stream is not ready yet, retrying ...'
       sleep 2
     done
-    [ $smoke_ok = 1 ] || die 'smoke: the stream is not healthy: roll back with scripts/deploy.sh rollback'
+    [ $smoke_ok = 1 ] || die "smoke: the stream is not healthy: roll back with scripts/deploy.sh rollback (the last good image stays as $APP_IMAGE:previous)"
   else
     say 'smoke: no station yet, the stream read is skipped'
   fi
@@ -320,8 +357,11 @@ deploy_prod() {
       printf '%s' "$said" | grep -q '^agent-radio: played' || die 'smoke: the test message was not played'
     fi
   fi
+  # the new version is good now
+  write_state "$SHA" ok "$liq_now" "$caddy_now"
+  prune_images
   banner "PRODUCTION DEPLOYED $SHA"
-  say "Rollback:  scripts/deploy.sh rollback   (restores $APP_IMAGE:previous; the database migrations are additive, the old app runs on the new database)"
+  say "Rollback:  scripts/deploy.sh rollback   (restores $APP_IMAGE:previous = the app image only; see the note it prints. The database migrations are additive, the old app runs on the new database)"
   say "Database backup: see the 'backup:' line above (./backups)."
 }
 
@@ -329,11 +369,21 @@ rollback_prod() {
   need_prod_checkout
   docker image inspect "$APP_IMAGE:previous" >/dev/null 2>&1 || die "no $APP_IMAGE:previous image"
   banner 'ROLLBACK of the production app'
+  say "WHAT THIS DOES: only the app image is put back ($APP_IMAGE:previous becomes $APP_IMAGE:latest, the app container is recreated)."
+  say "NOT restored: liquidsoap/radio.liq, deploy/Caddyfile, compose.yaml and the front / icecast / liquidsoap containers keep what the last deploy gave them,"
+  say "and the database stays as it is (migrations are additive). If the bad deploy changed those files, revert the commit and deploy again."
   docker tag "$APP_IMAGE:latest" "$APP_IMAGE:rolled-back" 2>/dev/null || true
   docker tag "$APP_IMAGE:previous" "$APP_IMAGE:latest"
   dc up -d --no-build --no-deps --force-recreate app
   wait_healthy
-  say "rolled back. The replaced image is kept as $APP_IMAGE:rolled-back. Fix forward, then deploy again."
+  # what runs now is the previous good image: find its commit for the state file (the files radio.liq / Caddyfile are not touched by a rollback)
+  local prev_id t back_sha=rollback
+  prev_id=$(image_id "$APP_IMAGE:previous")
+  for t in $(commit_tags); do
+    [ "$(image_id "$APP_IMAGE:$t")" = "$prev_id" ] && { back_sha=$t; break; }
+  done
+  write_state "$back_sha" ok "$(state_value liquidsoap)" "$(state_value caddyfile)"
+  say "rolled back to $back_sha. The replaced image is kept as $APP_IMAGE:rolled-back. Fix forward, then deploy again."
 }
 
 case "$MODE" in
