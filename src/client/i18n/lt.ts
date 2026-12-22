@@ -490,6 +490,7 @@ export const lt: Strings = {
     save: 'Išsaugoti',
     deletePlaylist: 'Ištrinti grojaraštį',
     deleteConfirm: 'Ištrinti grojaraštį?',
+    discardConfirm: 'Atmesti neišsaugotus grojaraščio pakeitimus?',
     empty: 'Nieko nerasta',
     emptyLibrary: 'Kūrinių dar nėra.',
     emptyPlaylist: 'Pridėkite kūrinių mygtuku +',

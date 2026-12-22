@@ -487,6 +487,7 @@ export const uk: Strings = {
     save: 'Зберегти',
     deletePlaylist: 'Видалити плейлист',
     deleteConfirm: 'Видалити плейлист?',
+    discardConfirm: 'Відкинути незбережені зміни плейлиста?',
     empty: 'Нічого не знайдено',
     emptyLibrary: 'Треків поки немає.',
     emptyPlaylist: 'Додайте треки кнопкою +',

@@ -487,6 +487,7 @@ export const en: Strings = {
     save: 'Save',
     deletePlaylist: 'Delete playlist',
     deleteConfirm: 'Delete the playlist?',
+    discardConfirm: 'Discard the unsaved changes of this playlist?',
     empty: 'Nothing found',
     emptyLibrary: 'No tracks yet.',
     emptyPlaylist: 'Add tracks with the + button',

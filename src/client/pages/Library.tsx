@@ -11,6 +11,7 @@ import { DropZone, UPLOAD_ACCEPT, UploadList, useFileDrag, useUploader } from '.
 import { ErrorBox, Loading, PageHead, Seg, useErrorToast } from '../components/ui'
 import { S } from '../i18n'
 import { Shell } from '../layouts/Shell'
+import { adoptCreatedId, needsDiscardConfirm } from '../lib/playlist-draft'
 import { fmtBytes, fmtDuration, fmtNumber, fmtTotal, fmtWhenInline } from '../lib/format'
 
 interface FolderNode {
@@ -153,7 +154,10 @@ export function Library() {
       tracks: d.tracks.some((x) => x.id === t.id) ? d.tracks.filter((x) => x.id !== t.id) : [...d.tracks, t],
     }))
 
+  // opening another playlist or a new one drops the draft: unsaved changes are asked about first
+  const discardOk = () => !needsDiscardConfirm(draft) || confirm(S.library.discardConfirm)
   const openPlaylist = async (id: string) => {
+    if (id === draft.id || !discardOk()) return
     try {
       const pl = await get<PlaylistFull>(`/app/playlists/${id}`)
       setDraft({ id: pl.id, name: pl.name, orderMode: pl.orderMode, tracks: pl.tracks, dirty: false })
@@ -169,7 +173,13 @@ export function Library() {
         orderMode: draft.orderMode,
         trackIds: draft.tracks.map((t) => t.id),
       }
-      const pl = draft.id ? await put<PlaylistFull>(`/app/playlists/${draft.id}`, body) : await post<PlaylistFull>('/app/playlists', body)
+      const sentId = draft.id
+      const pl = sentId ? await put<PlaylistFull>(`/app/playlists/${sentId}`, body) : await post<PlaylistFull>('/app/playlists', body)
+      // kept right away: when the step below fails, the retry must not create a second playlist
+      if (!sentId) {
+        setDraft((d) => adoptCreatedId(d, pl.id, sentId))
+        qc.invalidateQueries({ queryKey: ['playlists'] })
+      }
       if (air) await put('/app/station/source', { type: 'userplaylist', playlistId: pl.id })
       return { pl, air }
     },
@@ -262,7 +272,7 @@ export function Library() {
                 </button>
               </>
             )}
-            <button type="button" className="btn primary" onClick={() => setDraft({ ...EMPTY })}>
+            <button type="button" className="btn primary" onClick={() => discardOk() && setDraft({ ...EMPTY })}>
               <Plus size={16} aria-hidden="true" />
               {S.library.newPlaylist}
             </button>

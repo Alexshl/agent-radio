@@ -5,8 +5,8 @@ export const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
 
 export interface SourceLike {
   readyState: number
-  onerror: (() => void) | null
-  onopen: (() => void) | null
+  onerror: ((ev: unknown) => void) | null
+  onopen: ((ev: unknown) => void) | null
   addEventListener(type: string, listener: () => void): void
   close(): void
 }

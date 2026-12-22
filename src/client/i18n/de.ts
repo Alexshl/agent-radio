@@ -491,6 +491,7 @@ export const de: Strings = {
     save: 'Speichern',
     deletePlaylist: 'Playlist löschen',
     deleteConfirm: 'Playlist löschen?',
+    discardConfirm: 'Die ungespeicherten Änderungen dieser Playlist verwerfen?',
     empty: 'Nichts gefunden',
     emptyLibrary: 'Noch keine Titel.',
     emptyPlaylist: 'Füge Titel mit der Schaltfläche + hinzu',

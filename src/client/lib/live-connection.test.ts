@@ -3,8 +3,8 @@ import { LiveConnection, RETRY_DELAYS_MS, type SourceLike } from './live-connect
 
 class FakeSource implements SourceLike {
   readyState = 1
-  onerror: (() => void) | null = null
-  onopen: (() => void) | null = null
+  onerror: ((ev: unknown) => void) | null = null
+  onopen: ((ev: unknown) => void) | null = null
   closed = false
   handlers = new Map<string, () => void>()
   addEventListener(type: string, fn: () => void) {
@@ -48,23 +48,25 @@ function setup() {
   return { conn, sources, queue, onEvent, onRecovered, onClosed }
 }
 
+const first = (t: { sources: FakeSource[] }) => t.sources[0] as FakeSource
+
 describe('LiveConnection', () => {
   it('forwards topic events', () => {
     const t = setup()
     t.conn.start()
-    t.sources[0].handlers.get('station')?.()
+    first(t).handlers.get('station')?.()
     expect(t.onEvent).toHaveBeenCalledWith('station')
   })
 
   it('a break that EventSource retries by itself refreshes on open and creates nothing new', () => {
     const t = setup()
     t.conn.start()
-    t.sources[0].readyState = 0
-    t.sources[0].onerror?.()
+    first(t).readyState = 0
+    first(t).onerror?.(null)
     expect(t.queue).toHaveLength(0)
-    t.sources[0].onopen?.()
+    first(t).onopen?.(null)
     expect(t.onRecovered).toHaveBeenCalledTimes(1)
-    t.sources[0].onopen?.()
+    first(t).onopen?.(null)
     expect(t.onRecovered).toHaveBeenCalledTimes(1)
     expect(t.sources).toHaveLength(1)
   })
@@ -73,28 +75,28 @@ describe('LiveConnection', () => {
     const t = setup()
     t.conn.start()
     for (let i = 0; i < RETRY_DELAYS_MS.length + 2; i++) {
-      const s = t.sources[t.sources.length - 1]
+      const s = (t.sources[t.sources.length - 1] as FakeSource)
       s.readyState = 2
-      s.onerror?.()
+      s.onerror?.(null)
       expect(t.queue).toHaveLength(1)
-      expect(t.queue[0].ms).toBe(RETRY_DELAYS_MS[Math.min(i, RETRY_DELAYS_MS.length - 1)])
+      expect(t.queue[0]?.ms).toBe(RETRY_DELAYS_MS[Math.min(i, RETRY_DELAYS_MS.length - 1)])
       t.queue.shift()?.fn()
     }
     expect(t.onClosed).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 2)
-    const last = t.sources[t.sources.length - 1]
-    last.onopen?.()
+    const last = (t.sources[t.sources.length - 1] as FakeSource)
+    last.onopen?.(null)
     expect(t.onRecovered).toHaveBeenCalledTimes(1)
     // the pause starts again after a successful open
     last.readyState = 2
-    last.onerror?.()
-    expect(t.queue[0].ms).toBe(RETRY_DELAYS_MS[0])
+    last.onerror?.(null)
+    expect(t.queue[0]?.ms).toBe(RETRY_DELAYS_MS[0])
   })
 
   it('stop() cancels the pending retry and closes the source: no leak, no new source', () => {
     const t = setup()
     t.conn.start()
-    t.sources[0].readyState = 2
-    t.sources[0].onerror?.()
+    first(t).readyState = 2
+    first(t).onerror?.(null)
     t.conn.stop()
     expect(t.queue).toHaveLength(0)
     t.conn.start()
@@ -102,17 +104,17 @@ describe('LiveConnection', () => {
     const t2 = setup()
     t2.conn.start()
     t2.conn.stop()
-    expect(t2.sources[0].closed).toBe(true)
+    expect(first(t2).closed).toBe(true)
   })
 
   it('an error of an old source does not start a second retry', () => {
     const t = setup()
     t.conn.start()
-    const old = t.sources[0]
+    const old = first(t)
     old.readyState = 2
-    old.onerror?.()
+    old.onerror?.(null)
     t.queue.shift()?.fn()
-    old.onerror?.()
+    old.onerror?.(null)
     expect(t.queue).toHaveLength(0)
   })
 })

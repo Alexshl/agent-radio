@@ -489,6 +489,7 @@ export const sv: Strings = {
     save: 'Spara',
     deletePlaylist: 'Ta bort spellista',
     deleteConfirm: 'Ta bort spellistan?',
+    discardConfirm: 'Förkasta de osparade ändringarna i spellistan?',
     empty: 'Inga träffar',
     emptyLibrary: 'Inga spår än.',
     emptyPlaylist: 'Lägg till spår med knappen +',

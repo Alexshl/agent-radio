@@ -487,6 +487,7 @@ export const ru = {
     save: 'Сохранить',
     deletePlaylist: 'Удалить плейлист',
     deleteConfirm: 'Удалить плейлист?',
+    discardConfirm: 'Отбросить несохранённые изменения плейлиста?',
     empty: 'Ничего не найдено',
     emptyLibrary: 'Треков пока нет.',
     emptyPlaylist: 'Добавьте треки кнопкой +',

@@ -489,6 +489,7 @@ export const et: Strings = {
     save: 'Salvesta',
     deletePlaylist: 'Kustuta esitusloend',
     deleteConfirm: 'Kustutada esitusloend?',
+    discardConfirm: 'Kas hüljata esitusloendi salvestamata muudatused?',
     empty: 'Midagi ei leitud',
     emptyLibrary: 'Lugusid veel ei ole.',
     emptyPlaylist: 'Lisa lugusid nupuga +',

@@ -490,6 +490,7 @@ export const lv: Strings = {
     save: 'Saglabāt',
     deletePlaylist: 'Dzēst repertuāru',
     deleteConfirm: 'Dzēst repertuāru?',
+    discardConfirm: 'Atmest repertuāra nesaglabātās izmaiņas?',
     empty: 'Nekas nav atrasts',
     emptyLibrary: 'Ierakstu vēl nav.',
     emptyPlaylist: 'Pievienojiet ierakstus ar pogu +',
