@@ -23,7 +23,7 @@ import { stationById } from './stations'
 export const HOLD_MS = LISTENER_GRACE_MS
 export const START_TIMEOUT_MS = 30_000
 // the engine forgets a clip it never heard of (restart): push again after this
-const LOST_AFTER_MS = 3_000
+export const LOST_AFTER_MS = 3_000
 
 export type MessageRow = typeof messages.$inferSelect
 type Part = Pick<FullDeps, 'db' | 'config' | 'engine' | 'icecast' | 'listeners' | 'airing' | 'devices'>
