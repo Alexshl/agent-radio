@@ -581,6 +581,22 @@ export function appRoutes(deps: FullDeps) {
   const REPLY_EXT = new Set(['.webm', '.mp4', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.mp3'])
   const REPLY_MAX_BYTES = 10 * 1024 * 1024
 
+  // the upload stays as the stored audio (a failed transcription can be retried)
+  const receiveReplyAudio = async (userId: string, req: Request) => {
+    deps.replyLimiter.check(userId)
+    assertDiskFree(config.dataDir, declaredBytes(req))
+    const up = await receiveUpload(req, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
+    const id = newId()
+    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
+    try {
+      renameSync(up.file, audioPath)
+    } catch {
+      rmSync(up.file, { force: true })
+      throw new HttpError(500, 'store_failed', 'Could not store the audio')
+    }
+    return { id, audioPath }
+  }
+
   const ownReply = (userId: string, id: string) => {
     const row = db
       .select()
@@ -596,18 +612,7 @@ export function appRoutes(deps: FullDeps) {
     const m = ownMessage(user.id, c.req.param('id'))
     if (!m.claudeSession) throw new HttpError(409, 'no_reply_target', 'This message did not come from a Claude Code session')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
-    deps.replyLimiter.check(user.id)
-    assertDiskFree(config.dataDir, declaredBytes(c.req.raw))
-    const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
-    const id = newId()
-    // the upload stays as the stored audio (a failed transcription can be retried)
-    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
-    try {
-      renameSync(up.file, audioPath)
-    } catch {
-      rmSync(up.file, { force: true })
-      throw new HttpError(500, 'store_failed', 'Could not store the audio')
-    }
+    const { id, audioPath } = await receiveReplyAudio(user.id, c.req.raw)
     const created = db
       .insert(replies)
       .values({
@@ -670,17 +675,7 @@ export function appRoutes(deps: FullDeps) {
   r.post('/replies', async (c) => {
     const user = c.get('user')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
-    deps.replyLimiter.check(user.id)
-    assertDiskFree(config.dataDir, declaredBytes(c.req.raw))
-    const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
-    const id = newId()
-    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
-    try {
-      renameSync(up.file, audioPath)
-    } catch {
-      rmSync(up.file, { force: true })
-      throw new HttpError(500, 'store_failed', 'Could not store the audio')
-    }
+    const { id, audioPath } = await receiveReplyAudio(user.id, c.req.raw)
     const created = db
       .insert(replies)
       .values({ id, userId: user.id, messageId: null, claudeSession: null, audioPath, status: 'transcribing', createdAt: nowIso() })
