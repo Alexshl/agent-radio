@@ -34,6 +34,25 @@ export function spokenText(user: Pick<UserRow, 'lang' | 'speakSession'>, session
   return `${SESSION_WORD[user.lang] ?? SESSION_WORD.en} ${session}. ${text}`
 }
 
+// The text the voice reads for a stored message (synthesize from the history, replay): the translation kept with it, or, for a message that
+// never had a clip (skipped: nobody listened), the translation made now by the same rules as in say, kept for the next time.
+export async function speechOfMessage(
+  deps: FullDeps,
+  user: Pick<UserRow, 'id' | 'lang' | 'speakSession' | 'translateMessages'>,
+  m: Pick<typeof messages.$inferSelect, 'id' | 'session' | 'text' | 'spokenText' | 'clipCreatedAt'>,
+): Promise<string> {
+  let spoken = m.spokenText
+  if (spoken === null && m.clipCreatedAt === null && user.translateMessages) {
+    spoken = await translateForSpeech(deps, m.text, user.lang, user.id)
+    if (spoken !== null) {
+      deps.db.update(messages).set({ spokenText: spoken }).where(eq(messages.id, m.id)).run()
+      // the caller's row follows (a replay copies it)
+      m.spokenText = spoken
+    }
+  }
+  return spokenText(user, m.session, spoken ?? m.text)
+}
+
 export function checkHourlyLimit(deps: FullDeps, userId: string) {
   const limit = getSetting(deps.db, 'messageLimitPerHour')
   if (!limit || limit <= 0) return

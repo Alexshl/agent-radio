@@ -28,7 +28,7 @@ import { announceText } from '../routing/phrases'
 import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
-import { airMessage, notReplay, ROUTING_NOTE, spokenText } from '../say'
+import { airMessage, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
 import { skipNext, skipPrevious } from '../skip'
 import { changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
@@ -558,7 +558,7 @@ export function appRoutes(deps: FullDeps) {
     const m = ownMessage(user.id, c.req.param('id'))
     if (m.type !== 'voice') throw badRequest('not_voice', 'Only spoken messages can be synthesized')
     if (m.clipPath && existsSync(m.clipPath)) return c.json({ ok: true })
-    const text = spokenText(user, m.session, m.text)
+    const text = await speechOfMessage(deps, user, m)
     try {
       const clip = await deps.tts.makeClip({
         text,

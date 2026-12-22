@@ -12,7 +12,7 @@ import type { FullDeps } from './deps'
 import { HttpError, badRequest, notFound } from './lib/http'
 import { newId, nowIso } from './lib/ids'
 import { emitLive } from './live'
-import { REPLAY_NOTE, ROUTING_NOTE, spokenText } from './say'
+import { REPLAY_NOTE, ROUTING_NOTE, speechOfMessage } from './say'
 import type { StationRow } from './stations'
 import { assertDiskFree } from './uploads'
 
@@ -97,7 +97,7 @@ export async function replayMessages(
       if (!clip) {
         try {
           clip = await tts.makeClip({
-            text: spokenText(user, m.session, m.spokenText ?? m.text),
+            text: await speechOfMessage(deps, user, m),
             voice: user.voice,
             lang: user.lang,
             chime: st.chime,

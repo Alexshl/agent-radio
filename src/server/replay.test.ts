@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { messages, stations } from './db/schema'
 import { newId } from './lib/ids'
 import { addUser, login, setup, type T } from './test-utils'
@@ -193,5 +193,29 @@ describe('POST /api/app/history/replay', () => {
     const cookie = await login(t, 'a@x.io')
     expect((await replay(t, '', { count: 1 })).status).toBe(401)
     expect((await replay(t, cookie, { count: 1 })).status).toBe(404)
+  })
+})
+
+describe('speech text of a stored message', () => {
+  const llmOf = () =>
+    ({
+      configured: () => true,
+      chatJson: vi.fn(async () => ({ data: { lang: 'en', text: 'Перекладений текст готовий' } })),
+    }) as unknown as NonNullable<Parameters<typeof setup>[0]>['llm'] & { chatJson: ReturnType<typeof vi.fn> }
+
+  it('synthesize from the history translates a skipped message and keeps the translation; replay reads the same text', async () => {
+    const llm = llmOf()
+    const t = setup({ llm })
+    const { user } = await addUser(t, 'a@x.io')
+    const cookie = await login(t, 'a@x.io')
+    const id = addMsg(t, user.id, { text: 'The translated text is ready now', minutesAgo: 5, status: 'skipped' })
+    expect((await t.req(`/api/app/history/${id}/synthesize`, { method: 'POST', cookie })).status).toBe(200)
+    expect(t.makeClip.mock.calls[0]?.[0]).toMatchObject({ text: expect.stringContaining('Перекладений текст готовий') })
+    expect(rowOf(t, id)?.spokenText).toBe('Перекладений текст готовий')
+    // a replay of a message whose clip file is gone reads the stored translation, without another model call
+    t.db.update(messages).set({ clipPath: join(t.dir, 'gone.mp3') }).where(eq(messages.id, id)).run()
+    expect((await replay(t, cookie, { id })).status).toBe(200)
+    expect(t.makeClip.mock.calls[1]?.[0]).toMatchObject({ text: expect.stringContaining('Перекладений текст готовий') })
+    expect(llm.chatJson).toHaveBeenCalledTimes(1)
   })
 })
