@@ -26,7 +26,8 @@ import { Shell } from '../layouts/Shell'
 import { fmtTime } from '../lib/format'
 import { LAG_SHOW_S } from '../lib/player-controller'
 import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
-import { LevelsBlock, useSetSource } from './Radio'
+import { LevelsBlock } from './radio/levels'
+import { useSetSource } from './radio/source'
 
 type Tab = 'playlists' | 'folders' | 'stations'
 

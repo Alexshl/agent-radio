@@ -8,7 +8,7 @@ import { ErrorBox, Loading, PageHead, Seg } from '../components/ui'
 import { S } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { dayKey, fmtDate, fmtDuration, fmtTime } from '../lib/format'
-import { StatusBadge } from './Radio'
+import { StatusBadge } from './radio/messages'
 
 type Filter = 'all' | 'aired' | 'skipped' | 'failed' | 'audio'
 
