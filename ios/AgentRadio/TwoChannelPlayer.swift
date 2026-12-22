@@ -38,22 +38,58 @@ final class TwoChannelPlayer: ObservableObject {
     }
 
     private static let duckVolume: Float = 0.25
-    /// the «Рівні» sliders, applied on the device: linear gains scaled so the louder of the two is 1 (players cannot go above 1)
     var cancellablesForApp = Set<AnyCancellable>()
-    private(set) var musicBase: Float = 1
-    private(set) var voiceBase: Float = 1
+
+    // MARK: Switch and levels of this device
+    // Both channels are played here, so the switch and the sliders belong to this phone; the station's own settings are for /stream.
+
+    /// the only on/off of the music: the «Музика» switch, the lock screen, the headset and headphones-out all set it
+    @Published private(set) var musicOn: Bool
+    /// slider positions, 0...1
+    @Published private(set) var musicLevel: Double
+    @Published private(set) var voiceLevel: Double
+    private static let musicOnKey = "two-channel-music-on"
+    private static let musicLevelKey = "two-channel-music-level"
+    private static let voiceLevelKey = "two-channel-voice-level"
+
+    /// a slider moves evenly to the ear when the gain is the square of its position
+    static func gain(_ level: Double) -> Float { Float(level * level) }
+    private var musicBase: Float { Self.gain(musicLevel) }
+    private var voiceBase: Float { Self.gain(voiceLevel) }
+
     static func bases(musicDb: Double, voiceDb: Double) -> (music: Float, voice: Float) {
         let m = pow(10, musicDb / 20), v = pow(10, voiceDb / 20)
         let top = max(m, v, 1)
         return (Float(m / top), Float(v / top))
     }
-    func setLevels(musicDb: Double, voiceDb: Double) {
-        let b = Self.bases(musicDb: musicDb, voiceDb: voiceDb)
-        guard b.music != musicBase || b.voice != voiceBase else { return }
-        musicBase = b.music; voiceBase = b.voice
+
+    func setMusicOn(_ on: Bool, _ why: String) {
+        if on { voiceChannel?.release("route", why) }
+        guard on != musicOn else { return }
+        musicOn = on
+        defaults.set(on, forKey: Self.musicOnKey)
+        log("music switch \(on ? "on" : "off") (\(why))")
+        musicChannel?.setUserPaused(!on)
+    }
+
+    func setMusicLevel(_ level: Double) {
+        musicLevel = min(max(level, 0), 1)
+        defaults.set(musicLevel, forKey: Self.musicLevelKey)
+        musicChannel?.setVolume(speaking ? musicBase * Self.duckVolume : musicBase)
+    }
+
+    func setVoiceLevel(_ level: Double) {
+        voiceLevel = min(max(level, 0), 1)
+        defaults.set(voiceLevel, forKey: Self.voiceLevelKey)
         voicePlayback?.volume = voiceBase
-        if !speaking { musicChannel?.setVolume(musicBase) }
-        log(String(format: "levels music=%.2f voice=%.2f", musicBase, voiceBase))
+    }
+
+    /// first run only: start from the balance set on the station, after that the phone keeps its own
+    func adoptStationLevels(musicDb: Double, voiceDb: Double) {
+        guard defaults.object(forKey: Self.musicLevelKey) == nil, defaults.object(forKey: Self.voiceLevelKey) == nil else { return }
+        let b = Self.bases(musicDb: musicDb, voiceDb: voiceDb)
+        setMusicLevel(Double(b.music).squareRoot())
+        setVoiceLevel(Double(b.voice).squareRoot())
     }
 
     private let radio: RadioPlayer
@@ -75,6 +111,9 @@ final class TwoChannelPlayer: ObservableObject {
         self.defaults = defaults
         self.library = library ?? LocalLibrary(defaults: defaults)
         self.mode = PlaybackMode.load(defaults)
+        musicOn = defaults.object(forKey: Self.musicOnKey) as? Bool ?? true
+        musicLevel = defaults.object(forKey: Self.musicLevelKey) as? Double ?? 1
+        voiceLevel = defaults.object(forKey: Self.voiceLevelKey) as? Double ?? 1
         registerRemoteCommands()
         registerInterruption()
         registerCalls()
@@ -137,6 +176,7 @@ final class TwoChannelPlayer: ObservableObject {
         let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)
         voiceChannel = voice
         music.setVolume(musicBase)
+        if !musicOn { music.setUserPaused(true) }
         // a picked phone folder plays instead of the server queue
         syncLocal(id: library.selectedId)
         music.start()
@@ -161,7 +201,6 @@ final class TwoChannelPlayer: ObservableObject {
     }
 
     func stop() {
-        musicPaused = false
         guard isActive else { return }
         isActive = false
         otherAudioTask?.cancel()
@@ -210,14 +249,6 @@ final class TwoChannelPlayer: ObservableObject {
 
     /// the station's source or music switch changed
     func sourceChanged() { musicChannel?.sourceChanged() }
-
-    /// our music is paused on this device only (lock screen, headset, headphones out); the voice goes on
-    @Published private(set) var musicPaused = false
-    func resumeMusic() {
-        voiceChannel?.release("route", "play in the app")
-        musicChannel?.setUserPaused(false)
-        musicPaused = false
-    }
 
     func observeSource(_ changes: AnyPublisher<String?, Never>) {
         changes.removeDuplicates().dropFirst().sink { [weak self] key in
@@ -323,8 +354,7 @@ final class TwoChannelPlayer: ObservableObject {
             log("route lost: holding the voice, pausing the music")
             voiceChannel?.hold("route", "route lost")
             if speaking { voicePlayback?.cancel() }
-            musicChannel?.setUserPaused(true)
-            musicPaused = true
+            setMusicOn(false, "headphones out")
         } else if reason == .newDeviceAvailable {
             voiceChannel?.release("route", "new output")
         }
@@ -401,14 +431,12 @@ final class TwoChannelPlayer: ObservableObject {
                     self.log("remote command \(name)")
                     switch name {
                     case "play":
-                        self.voiceChannel?.release("route", "play pressed")
-                        m.setUserPaused(false); self.musicPaused = false
+                        self.setMusicOn(true, "play pressed")
                     // the system may keep sending pause for the headset press; pause while paused means resume
                     case "pause", "togglePlayPause":
                         // pause only what is audible now; pause on silent music (switch off, paused) means resume
                         let pause = m.isPlaying && !m.userPaused
-                        if !pause { self.voiceChannel?.release("route", "play pressed") }
-                        m.setUserPaused(pause); self.musicPaused = pause
+                        self.setMusicOn(!pause, "\(name) pressed")
                     case "nextTrack": m.next()
                     default: m.previous()
                     }

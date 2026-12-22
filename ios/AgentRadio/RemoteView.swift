@@ -207,11 +207,9 @@ private struct NowSection: View {
                     Text(verbatim: (twoChannel.isActive ? twoChannel.note : nil) ?? store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
                     LiveState()
-                    if twoChannel.isActive, twoChannel.musicPaused {
-                        Button { twoChannel.resumeMusic() } label: {
-                            Label { Text(verbatim: "Музика на паузі на цьому пристрої · грати") } icon: { Image(systemName: "play.circle") }
-                        }
-                        .font(.caption).buttonStyle(.borderless)
+                    if twoChannel.isActive, !twoChannel.musicOn {
+                        Text(verbatim: "Музику вимкнено, голос працює")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     if !TwoChannelPlayer.keepAlive, twoChannel.isActive, !twoChannel.musicAudible {
                         Text(verbatim: "Музика не грає — у фоні голос не звучатиме, тримайте застосунок відкритим")
@@ -247,13 +245,21 @@ private struct LevelsSection: View {
 
     var body: some View {
         Section {
-            level("Голос", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
-            level("Музика", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in
-                Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })
-            }) { store.setLevels(music: music) }
-            if let on = store.radio?.station.musicOn, store.musicOn ?? on, store.radio?.station.source == .silence {
-                Text(verbatim: "Оберіть, що грати, у розділі «Під голосом»")
+            if twoChannel.mode == .twoChannels {
+                deviceLevel("Голос", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
+                deviceLevel("Музика", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
+                            on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.setMusicOn($0, "switch") }))
+                Text(verbatim: "Діє лише на цьому телефоні. Пауза на екрані блокування чи навушниках перемикає «Музику».")
                     .font(.caption).foregroundStyle(.secondary)
+            } else {
+                level("Голос", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
+                level("Музика", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in
+                    Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })
+                }) { store.setLevels(music: music) }
+                if let on = store.radio?.station.musicOn, store.musicOn ?? on, store.radio?.station.source == .silence {
+                    Text(verbatim: "Оберіть, що грати, у розділі «Під голосом»")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             // the quality applies to /stream only
             if store.radio?.station.listenLoUrl != nil, twoChannel.mode == .stream {
@@ -288,6 +294,19 @@ private struct LevelsSection: View {
             loadedFor = r.station.id
             music = r.station.musicGainDb
             voice = r.station.voiceGainDb
+        }
+    }
+
+    /// two-channel mode: the volume on this phone, heard while dragging
+    private func deviceLevel(_ title: String, icon: String, value: Binding<Double>, on: Binding<Bool>? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            let label = Label { Text(verbatim: title) } icon: { Image(systemName: icon) }
+            if let on { Toggle(isOn: on) { label } } else { label }
+            Slider(value: value, in: 0...1)
+                .disabled(on?.wrappedValue == false)
+                .accessibilityLabel(Text(verbatim: "Гучність: \(title)"))
+            Text(verbatim: "\(Int((value.wrappedValue * 100).rounded()))%")
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
     }
 

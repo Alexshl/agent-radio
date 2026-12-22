@@ -218,8 +218,9 @@ extension Api {
 // MARK: - Two-channel mode (see TwoChannel.swift)
 
 extension Api: VoiceTransport {
+    /// ignoreSwitch: the music switch of the station is for /stream, this device has its own
     func queue() async throws -> QueueInfo {
-        try JSONDecoder().decode(QueueInfo.self, from: try await request("GET", "app/queue"))
+        try JSONDecoder().decode(QueueInfo.self, from: try await request("GET", "app/queue", query: [URLQueryItem(name: "ignoreSwitch", value: "1")]))
     }
 
     func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] {

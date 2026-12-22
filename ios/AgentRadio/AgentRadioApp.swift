@@ -21,8 +21,8 @@ struct AgentRadioApp: App {
         vr.api = { [weak store] in store?.currentApi }
         let two = TwoChannelPlayer(radio: player, api: { [weak store] in store?.currentApi })
         two.observeSource(store.$radio.map { r in r.map { "\($0.station.source)|\($0.station.musicOn.map(String.init) ?? "-")" } }.eraseToAnyPublisher())
-        // the «Рівні» sliders also drive the two channels on the device (the server mix only covers /stream)
-        store.$radio.compactMap { $0?.station }.sink { [weak two] s in two?.setLevels(musicDb: s.musicGainDb, voiceDb: s.voiceGainDb) }.store(in: &two.cancellablesForApp)
+        // two-channel mode has its own switch and sliders; the station's balance is only their first value
+        store.$radio.compactMap { $0?.station }.sink { [weak two] s in two?.adoptStationLevels(musicDb: s.musicGainDb, voiceDb: s.voiceGainDb) }.store(in: &two.cancellablesForApp)
         // the station changed to a real source elsewhere (web, another device): the phone folder is dropped
         store.$radio.compactMap { $0?.station.source }.removeDuplicates().sink { [weak store, weak two] src in
             guard let two, store?.busy == nil, src != .silence else { return }

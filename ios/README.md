@@ -42,6 +42,7 @@ The setting «Режим відтворення» in «Рівні» chooses betw
 Music from the phone («На телефоні» tab in the sources, two-channel mode only; in stream mode the tab shows a hint):
 
 - «Додати папку» opens the system folder picker (On My iPhone, iCloud Drive, Files); several folders can be added, swipe a row to remove it. Access is kept as security-scoped bookmarks in UserDefaults; each row shows its track count (mp3, m4a, aac, wav, flac, aif, scanned recursively).
+- The «Музика» switch and the volume sliders in «Рівні» belong to the phone in this mode (saved on the device, the station is not touched). There is no separate pause: the lock screen, the headset and unplugged headphones set the same switch.
 - Picking a folder plays its files on the device (shuffle by default, the «Вперемішку» switch turns it into path order) and sets the server source to silence, so the server streams no music. The choice is local to the device; if the station is switched to a real source elsewhere, the phone folder is dropped.
 - Title and artist come from the file tags, else from the file name. Next/previous work from the lock screen.
 - Audio longer than 20 minutes resumes from the saved position (per file, UserDefaults).

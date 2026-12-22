@@ -156,4 +156,30 @@ final class TwoChannelTests: XCTestCase {
         let loudVoice = TwoChannelPlayer.bases(musicDb: 0, voiceDb: 6)
         XCTAssertEqual(loudVoice.voice, 1, accuracy: 0.001); XCTAssertEqual(loudVoice.music, 0.501, accuracy: 0.01)
     }
+
+    @MainActor private func devicePlayer(_ d: UserDefaults) -> TwoChannelPlayer {
+        TwoChannelPlayer(radio: RadioPlayer(), api: { nil }, defaults: d)
+    }
+
+    @MainActor func testMusicSwitchAndLevelsAreKeptOnTheDevice() throws {
+        let name = "two-channel-levels-test"
+        let d = try XCTUnwrap(UserDefaults(suiteName: name)); d.removePersistentDomain(forName: name)
+        let p = devicePlayer(d)
+        XCTAssertTrue(p.musicOn)
+        p.setMusicOn(false, "test"); p.setMusicLevel(0.4); p.setVoiceLevel(2)
+        let again = devicePlayer(d)
+        XCTAssertFalse(again.musicOn)
+        XCTAssertEqual(again.musicLevel, 0.4, accuracy: 0.001)
+        XCTAssertEqual(again.voiceLevel, 1, accuracy: 0.001)
+    }
+
+    @MainActor func testStationLevelsAreOnlyTheFirstValue() throws {
+        let name = "two-channel-adopt-test"
+        let d = try XCTUnwrap(UserDefaults(suiteName: name)); d.removePersistentDomain(forName: name)
+        let p = devicePlayer(d)
+        p.adoptStationLevels(musicDb: -20, voiceDb: 0)
+        XCTAssertEqual(TwoChannelPlayer.gain(p.musicLevel), 0.1, accuracy: 0.001)
+        p.adoptStationLevels(musicDb: 0, voiceDb: 0)
+        XCTAssertEqual(TwoChannelPlayer.gain(p.musicLevel), 0.1, accuracy: 0.001)
+    }
 }

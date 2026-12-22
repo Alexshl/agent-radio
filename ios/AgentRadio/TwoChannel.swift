@@ -149,8 +149,20 @@ final class MusicChannel {
     private(set) var yielded = false
     private(set) var userPaused = false
     func setUserPaused(_ on: Bool) {
+        let changed = on != userPaused
         userPaused = on
         if on { saveProgress() }
+        if !on, changed, !yielded, !isLocal, case .relay = info {
+            // a station is live: reopen it at the live edge instead of playing the old buffer
+            log("music: switched on, reopening the relay")
+            signature = ""
+            Task {
+                await refresh()
+                // no network for /queue: the item already loaded is better than silence
+                if signature.isEmpty, !userPaused, !yielded { player?.play() }
+            }
+            return
+        }
         if on { player?.pause() } else if !yielded { player?.play() }
         let c = MPNowPlayingInfoCenter.default()
         var np = c.nowPlayingInfo ?? [:]
