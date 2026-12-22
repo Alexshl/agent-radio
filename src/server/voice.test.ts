@@ -706,7 +706,7 @@ describe('lost responses, late words, engine retry, per-device queue', () => {
     await tick(t)
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
     expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([id])
-    // at most twice
+    // the offers per device are capped
     advance(31_000)
     expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
   })
@@ -735,6 +735,33 @@ describe('lost responses, late words, engine retry, per-device queue', () => {
         createdAt: new Date().toISOString(),
       })
       .run()
+    await state(t, cookie, b, 'd1', 'played')
+    expect(rowOf(t, b)?.status).toBe('aired')
+  })
+
+  it('a late started of a mixed message sticks: the engine tick does not roll it back, a later played gives aired', async () => {
+    const { t, cookie, user } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const b = newId()
+    t.db
+      .insert(messages)
+      .values({
+        id: b,
+        userId: user.id,
+        session: 's',
+        text: 'b',
+        status: 'failed',
+        reason: 'not_started',
+        route: 'both',
+        pushedAt: Date.now(),
+        createdAt: new Date().toISOString(),
+      })
+      .run()
+    await state(t, cookie, b, 'd1', 'started')
+    expect(rowOf(t, b)).toMatchObject({ status: 'playing', route: 'device', reason: null })
+    t.engine.msgStates.mockResolvedValue([])
+    await tick(t)
+    expect(rowOf(t, b)?.status).toBe('playing')
     await state(t, cookie, b, 'd1', 'played')
     expect(rowOf(t, b)?.status).toBe('aired')
   })
