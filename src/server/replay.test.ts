@@ -210,12 +210,20 @@ describe('speech text of a stored message', () => {
     const cookie = await login(t, 'a@x.io')
     const id = addMsg(t, user.id, { text: 'The translated text is ready now', minutesAgo: 5, status: 'skipped' })
     expect((await t.req(`/api/app/history/${id}/synthesize`, { method: 'POST', cookie })).status).toBe(200)
-    expect(t.makeClip.mock.calls[0]?.[0]).toMatchObject({ text: expect.stringContaining('Перекладений текст готовий') })
+    expect((t.makeClip.mock.calls as unknown as [{ text: string }][])[0]?.[0]).toMatchObject({
+      text: expect.stringContaining('Перекладений текст готовий'),
+    })
     expect(rowOf(t, id)?.spokenText).toBe('Перекладений текст готовий')
     // a replay of a message whose clip file is gone reads the stored translation, without another model call
-    t.db.update(messages).set({ clipPath: join(t.dir, 'gone.mp3') }).where(eq(messages.id, id)).run()
+    t.db
+      .update(messages)
+      .set({ clipPath: join(t.dir, 'gone.mp3') })
+      .where(eq(messages.id, id))
+      .run()
     expect((await replay(t, cookie, { id })).status).toBe(200)
-    expect(t.makeClip.mock.calls[1]?.[0]).toMatchObject({ text: expect.stringContaining('Перекладений текст готовий') })
+    expect((t.makeClip.mock.calls as unknown as [{ text: string }][])[1]?.[0]).toMatchObject({
+      text: expect.stringContaining('Перекладений текст готовий'),
+    })
     expect(llm.chatJson).toHaveBeenCalledTimes(1)
   })
 })

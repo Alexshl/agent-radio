@@ -22,7 +22,6 @@ describe('syncEngine', () => {
       pushTrack: vi.fn(async () => {}),
       pushMusic: vi.fn(async () => {}),
       flushMusic: vi.fn(async () => {}),
-      musicQueue: vi.fn(async () => 0),
       skipMusic: vi.fn(async () => {}),
       previousMusic: vi.fn(async () => true),
       musicHistory: vi.fn(async (): Promise<string[]> => []),

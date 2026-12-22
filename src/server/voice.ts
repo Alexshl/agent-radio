@@ -126,7 +126,13 @@ export function reportDeviceState(deps: Pick<FullDeps, 'db' | 'devices'>, userId
   if (state === 'started') {
     // a late word of a mixed message moves it to the device route: the engine tick would roll it back to failed (engine_restarted)
     if (m.status !== 'playing' && (open || lateOk))
-      patchIf(db, m, { status: 'playing', startedAt: m.startedAt ?? now, endedAt: null, reason: null, ...(lateOk ? { route: 'device' } : {}) })
+      patchIf(db, m, {
+        status: 'playing',
+        startedAt: m.startedAt ?? now,
+        endedAt: null,
+        reason: null,
+        ...(lateOk ? { route: 'device' } : {}),
+      })
   } else if (state === 'played') {
     if (open || lateOk) patchIf(db, m, { status: 'aired', startedAt: m.startedAt ?? now, endedAt: now, reason: null })
   } else if (m.status === 'onair' || m.status === 'playing') {

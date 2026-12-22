@@ -88,5 +88,3 @@ export function deletePlaylist(db: Db, userId: string, id: string) {
   db.delete(playlistTracks).where(eq(playlistTracks.playlistId, id)).run()
   db.delete(playlists).where(eq(playlists.id, id)).run()
 }
-
-export const playlistTrackPaths = (db: Db, userId: string, id: string) => getPlaylist(db, userId, id).tracks.map((t) => t.path)

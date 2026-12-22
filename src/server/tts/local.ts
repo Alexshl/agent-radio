@@ -2,7 +2,7 @@
 // A voice id is '<engine>/<voice>' (e.g. 'styletts2/Денис Денисенко'); the sidecar loads its models on first start, so an engine is
 // only usable when its status is 'ready'.
 import { writeFileSync } from 'node:fs'
-import { applyTempo } from './index'
+import { applyTempo, ffmpeg } from './index'
 import type { TtsProvider, TtsRequest } from './types'
 
 export interface LocalEngineInfo {
@@ -32,6 +32,7 @@ export class LocalProvider implements TtsProvider {
     private token: string | null = null,
     private fetchImpl: typeof fetch = fetch,
     private timeoutMs = name === 'remote' ? REMOTE_SYNTH_TIMEOUT_MS : SYNTH_TIMEOUT_MS,
+    private ffmpegBin = 'ffmpeg',
   ) {
     this.name = name
   }
@@ -73,6 +74,6 @@ export class LocalProvider implements TtsProvider {
     if (!res.ok) throw new Error(`tts-${this.name} ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`)
     const file = `${outBase}.wav`
     writeFileSync(file, Buffer.from(await res.arrayBuffer()))
-    return await applyTempo(file, rate, res.headers.get('x-rate-native') === '1', outBase)
+    return await applyTempo(file, rate, res.headers.get('x-rate-native') === '1', outBase, (a) => ffmpeg(a, this.ffmpegBin))
   }
 }

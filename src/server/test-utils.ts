@@ -80,7 +80,6 @@ export function setup(
     pushTrack: vi.fn(async () => {}),
     pushMusic: vi.fn(async (_id: string, _path: string, _msg: string, _opts?: { title?: string; amplifyDb?: number }) => {}),
     flushMusic: vi.fn(async () => {}),
-    musicQueue: vi.fn(async () => 0),
     skipMusic: vi.fn(async () => {}),
     previousMusic: vi.fn(async () => true),
     musicHistory: vi.fn(async (): Promise<string[]> => []),

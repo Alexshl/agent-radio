@@ -22,6 +22,7 @@ import { LLM_LABEL, LLM_PROVIDERS, LlmError, type LlmProvider, isLlmProvider, ll
 import { learnAdminRoutes } from './admin-learn'
 import { secretName } from '../tts/registry'
 import { DEFAULT_LANGS, cap, filterLangs } from '../tts/piper-catalog'
+import { APP_VERSION } from '../version'
 import { PIPER_DEFAULT_BY_LANG, PROVIDER_IDS, PROVIDER_LABEL, type ProviderId } from '../tts/voices'
 
 const providerBody = z.object({
@@ -55,6 +56,18 @@ const presetBody = z.object({
   description: z.string().trim().max(300).default(''),
   url: z.url({ protocol: /^https?$/ }).max(2000),
 })
+
+// the sample of "test the voice", one per interface language
+const VOICE_SAMPLE: Record<string, string> = {
+  uk: 'Привіт! Це перевірка голосу.',
+  ru: 'Привет! Это проверка голоса.',
+  en: 'Hello! This is a voice check.',
+  lv: 'Sveiki! Šī ir balss pārbaude.',
+  et: 'Tere! See on hääle kontroll.',
+  lt: 'Sveiki! Tai balso patikrinimas.',
+  de: 'Hallo! Das ist ein Stimmtest.',
+  sv: 'Hej! Det här är ett rösttest.',
+}
 
 export type Reachability = { status: 'ok' | 'slow' | 'down' | 'blocked'; ms: number | null }
 
@@ -202,7 +215,7 @@ export function adminRoutes(deps: FullDeps) {
   // ---- TTS ----
 
   r.get('/tts', (c) => {
-    const defaultVoice = getSetting(db, 'defaultVoice') ?? registry.defaultVoiceKey('uk')
+    const defaultVoice = getSetting(db, 'defaultVoice') ?? registry.defaultVoiceKey(config.ttsLang)
     const byLang = getSetting(db, 'defaultVoiceByLang')
     return c.json({
       providers: PROVIDER_IDS.filter((id) => id !== 'local' && id !== 'remote').map((id) => ({
@@ -366,13 +379,11 @@ export function adminRoutes(deps: FullDeps) {
     const dir = mkdtempSync(join(tmpdir(), 'tts-test-'))
     const started = Date.now()
     try {
-      const sample =
-        { uk: 'Привіт! Це перевірка голосу.', ru: 'Привет! Это проверка голоса.', en: 'Hello! This is a voice check.' }[
-          v.lang === 'multi' ? 'uk' : v.lang
-        ] ?? 'Hello'
+      // a voice of every language reads a sample of its own language; a multilingual one reads the language of the server
+      const lang = v.lang === 'multi' ? config.ttsLang : v.lang
       const file = await registry
         .provider(id)
-        .synthesize({ text: sample, voice: v.id, lang: v.lang === 'multi' ? 'uk' : v.lang }, join(dir, 'sample'))
+        .synthesize({ text: VOICE_SAMPLE[lang] ?? VOICE_SAMPLE.en ?? 'Hello', voice: v.id, lang }, join(dir, 'sample'))
       const buf = readFileSync(file)
       return c.json({
         ok: true,
@@ -561,7 +572,11 @@ export function adminRoutes(deps: FullDeps) {
     const body = presetBody.safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body')
     parseExternalUrl(body.data.url)
-    const old = db.select({ url: presets.url }).from(presets).where(eq(presets.id, c.req.param('id'))).get()
+    const old = db
+      .select({ url: presets.url })
+      .from(presets)
+      .where(eq(presets.id, c.req.param('id')))
+      .get()
     const row = db
       .update(presets)
       // another stream: the old verdict (failed, hidden) does not apply to it, the next check decides
@@ -637,7 +652,7 @@ export function adminRoutes(deps: FullDeps) {
       skippedToday: today?.skipped ?? 0,
       users: userCount,
       activeUsers: active,
-      version: '0.1.0',
+      version: APP_VERSION,
     })
   })
 

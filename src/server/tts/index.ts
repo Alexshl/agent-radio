@@ -15,9 +15,9 @@ import type { ProviderId } from './voices'
 export type { TtsProvider, TtsRequest } from './types'
 export { TtsRegistry } from './registry'
 
-export function ffmpeg(args: string[]): Promise<void> {
+export function ffmpeg(args: string[], bin = 'ffmpeg'): Promise<void> {
   return new Promise((resolve, reject) => {
-    const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], {
+    const p = spawn(bin, ['-hide_banner', '-loglevel', 'error', '-y', ...args], {
       stdio: ['ignore', 'ignore', 'pipe'],
       timeout: 120_000,
       killSignal: 'SIGKILL',
@@ -32,25 +32,28 @@ export function ffmpeg(args: string[]): Promise<void> {
 }
 
 // Two soft sine notes, generated once with ffmpeg.
-export async function ensureChime(dataDir: string): Promise<string> {
+export async function ensureChime(dataDir: string, bin = 'ffmpeg'): Promise<string> {
   const file = join(dataDir, 'chime.wav')
   if (existsSync(file)) return file
   mkdirSync(dataDir, { recursive: true })
-  await ffmpeg([
-    '-f',
-    'lavfi',
-    '-i',
-    'sine=frequency=880:duration=0.25:sample_rate=44100',
-    '-f',
-    'lavfi',
-    '-i',
-    'sine=frequency=1320:duration=0.45:sample_rate=44100',
-    '-filter_complex',
-    '[0:a]afade=t=out:st=0.15:d=0.1,volume=0.35[a];[1:a]afade=t=out:st=0.1:d=0.35,volume=0.35[b];[a][b]concat=n=2:v=0:a=1,aformat=channel_layouts=stereo,apad=pad_dur=0.25',
-    '-ar',
-    '44100',
-    file,
-  ])
+  await ffmpeg(
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=880:duration=0.25:sample_rate=44100',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=1320:duration=0.45:sample_rate=44100',
+      '-filter_complex',
+      '[0:a]afade=t=out:st=0.15:d=0.1,volume=0.35[a];[1:a]afade=t=out:st=0.1:d=0.35,volume=0.35[b];[a][b]concat=n=2:v=0:a=1,aformat=channel_layouts=stereo,apad=pad_dur=0.25',
+      '-ar',
+      '44100',
+      file,
+    ],
+    bin,
+  )
   return file
 }
 
@@ -73,7 +76,13 @@ export interface ClipRequest {
 }
 
 // Providers without a native speed option (gemini, ...): pitch-preserving ffmpeg atempo.
-export async function applyTempo(file: string, rate: number | undefined, native: boolean, outBase: string, run = ffmpeg): Promise<string> {
+export async function applyTempo(
+  file: string,
+  rate: number | undefined,
+  native: boolean,
+  outBase: string,
+  run: (args: string[]) => Promise<void> = ffmpeg,
+): Promise<string> {
   if (native || !rate || rate === 1) return file
   const out = `${outBase}-tempo.wav`
   await run(['-i', file, '-af', `atempo=${Math.min(2, Math.max(0.5, rate))}`, out])
@@ -87,6 +96,8 @@ export class TtsService {
     private chimeFile: () => Promise<string>,
     private db?: Db,
   ) {}
+
+  private ffmpeg = (args: string[]) => ffmpeg(args, this.config.ffmpegBin)
 
   warmUp() {
     const c = this.registry.fallback(this.config.ttsLang)
@@ -115,7 +126,7 @@ export class TtsService {
       const provider = this.registry.provider(choice.provider)
       const text = speak(stressTarget(choice.provider, choice.voice), choice)
       const file = await provider.synthesize({ text, voice: choice.voice, lang: req.lang, rate: req.rate }, outBase)
-      return await applyTempo(file, req.rate, provider.nativeRate === true, outBase)
+      return await applyTempo(file, req.rate, provider.nativeRate === true, outBase, this.ffmpeg)
     } catch (e) {
       if (choice.provider === 'piper') throw e
       const why = e instanceof Error ? e.message : e
@@ -130,7 +141,7 @@ export class TtsService {
               { text: speak(stressTarget(alt.provider, alt.voice), alt), voice: alt.voice, lang: req.lang, rate: req.rate },
               outBase,
             )
-            return await applyTempo(file, req.rate, p.nativeRate === true, outBase)
+            return await applyTempo(file, req.rate, p.nativeRate === true, outBase, this.ffmpeg)
           } catch (e2) {
             console.error(`tts ${alt.provider} failed too, falling back to piper:`, e2 instanceof Error ? e2.message : e2)
           }
@@ -154,7 +165,7 @@ export class TtsService {
       const voiceChain = VOICE_CHAIN
       if (req.chime) {
         const chime = await this.chimeFile()
-        await ffmpeg([
+        await this.ffmpeg([
           '-i',
           chime,
           '-i',
@@ -172,7 +183,7 @@ export class TtsService {
           out,
         ])
       } else {
-        await ffmpeg(['-i', speech, '-af', voiceChain, '-ar', '44100', '-ac', '2', '-b:a', '128k', out])
+        await this.ffmpeg(['-i', speech, '-af', voiceChain, '-ar', '44100', '-ac', '2', '-b:a', '128k', out])
       }
       return out
     } finally {

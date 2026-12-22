@@ -284,7 +284,9 @@ describe('/api/say with the cloud fallback (route level)', () => {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'de_DE-extra-medium.onnx'), 'x')
     writeFileSync(join(dir, 'de_DE-extra-medium.onnx.json'), '{}')
-    t.db.$client.prepare('insert into settings (key, value) values (?, ?)').run('defaultVoiceByLang', JSON.stringify({ de: 'piper:de_DE-extra-medium' }))
+    t.db.$client
+      .prepare('insert into settings (key, value) values (?, ?)')
+      .run('defaultVoiceByLang', JSON.stringify({ de: 'piper:de_DE-extra-medium' }))
     const del = await t.req('/api/admin/tts/piper/de_DE-extra-medium', { method: 'DELETE', cookie })
     expect(del.status).toBe(409)
     expect(await del.json()).toMatchObject({ error: 'default_voice' })

@@ -29,7 +29,8 @@ export class SayQueue {
   enter(userId: string): SayTurn {
     const tail = this.tails.get(userId)
     // one running + MAX_SAY_WAITING waiting
-    if (tail && tail.count > MAX_SAY_WAITING) throw new HttpError(429, 'busy', 'Too many messages are waiting to be spoken', { 'Retry-After': '10' })
+    if (tail && tail.count > MAX_SAY_WAITING)
+      throw new HttpError(429, 'busy', 'Too many messages are waiting to be spoken', { 'Retry-After': '10' })
     let finish: () => void = () => {}
     const done = new Promise<void>((resolve) => (finish = resolve))
     const entry = { done, count: (tail?.count ?? 0) + 1 }

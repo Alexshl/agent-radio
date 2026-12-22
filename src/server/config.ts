@@ -14,7 +14,6 @@ export interface Config {
   icecastAdmin: { user: string; password: string } | null
   engineUrl: string
   adminEmail: string | null
-  ttsProvider: string
   ttsVoice: string | null
   ttsLang: string
   // the tts-local sidecar (local neural voices); null = not used
@@ -72,7 +71,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     icecastAdmin: env.ICECAST_ADMIN_PASSWORD ? { user: env.ICECAST_ADMIN_USER ?? 'admin', password: env.ICECAST_ADMIN_PASSWORD } : null,
     engineUrl: (env.ENGINE_URL ?? 'http://localhost:8080').replace(/\/+$/, ''),
     adminEmail: env.ADMIN_EMAIL?.trim() || null,
-    ttsProvider: env.TTS_PROVIDER ?? 'piper',
     ttsVoice: env.TTS_VOICE?.trim() || null,
     ttsLang: env.TTS_LANG ?? 'uk',
     ttsLocalUrl: env.TTS_LOCAL_URL?.trim().replace(/\/+$/, '') || null,

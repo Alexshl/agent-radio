@@ -18,15 +18,12 @@ export interface DeliverCtx {
 
 export interface ChannelAdapter {
   channel: string
-  // a line for the classifier prompt about what this channel can take
-  describe(): string
   // false = the reply is gone (cancelled / expired meanwhile) and is not resurrected
   deliver(ctx: DeliverCtx): boolean
 }
 
 export const claudeAdapter: ChannelAdapter = {
   channel: 'claude',
-  describe: () => 'a reply to a Claude Code session',
   deliver({ db, userId, replyId, text, address, method, confidence, reason }) {
     const upd = db
       .update(replies)
@@ -50,4 +47,3 @@ export const claudeAdapter: ChannelAdapter = {
 
 const adapters = new Map<string, ChannelAdapter>([[claudeAdapter.channel, claudeAdapter]])
 export const getAdapter = (channel: string) => adapters.get(channel)
-export const registerAdapter = (a: ChannelAdapter) => void adapters.set(a.channel, a)

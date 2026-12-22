@@ -324,7 +324,9 @@ describe('abuse limits', () => {
     const t = setup({ listeners: 1 })
     const { token } = await userWithKey(t, 'a@x.io')
     const releases: (() => void)[] = []
-    t.makeClip.mockImplementation((o: { text: string }) => new Promise((r) => releases.push(() => r(`/shared/clips/${o.text}.mp3`))))
+    t.makeClip.mockImplementation(
+      ((o: { text: string }) => new Promise((r) => releases.push(() => r(`/shared/clips/${o.text}.mp3`)))) as never,
+    )
     const say = (text: string) =>
       t.req('/api/say', {
         method: 'POST',
@@ -341,13 +343,13 @@ describe('abuse limits', () => {
     expect(t.makeClip).toHaveBeenCalledTimes(1)
     const seventh = say('seven')
     expect((await seventh).status).toBe(429)
-    releases[0]()
+    releases[0]?.()
     expect((await first).status).toBe(200)
     await vi.waitFor(() => expect(t.makeClip).toHaveBeenCalledTimes(2))
-    expect(t.makeClip.mock.calls[1][0].text).toContain('two')
+    expect((t.makeClip.mock.calls as unknown as [{ text: string }][])[1]?.[0].text).toContain('two')
     for (let i = 1; i < 6; i++) {
       await vi.waitFor(() => expect(releases.length).toBe(i + 1))
-      releases[i]()
+      releases[i]?.()
     }
     expect((await second).status).toBe(200)
     for (const r of await Promise.all(rest)) expect(r.status).toBe(200)
@@ -375,7 +377,9 @@ describe('abuse limits', () => {
     expect(t.db.$client.prepare('select status from messages where id = ?').get(id)).toMatchObject({ status: 'queued' })
     release()
     await first
-    await vi.waitFor(() => expect(t.db.$client.prepare('select status from messages where id = ?').get(id)).not.toMatchObject({ status: 'queued' }))
+    await vi.waitFor(() =>
+      expect(t.db.$client.prepare('select status from messages where id = ?').get(id)).not.toMatchObject({ status: 'queued' }),
+    )
   })
 
   it('a library upload does not block speech', async () => {

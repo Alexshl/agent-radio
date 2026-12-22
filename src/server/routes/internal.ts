@@ -60,7 +60,7 @@ export function internalRoutes(deps: FullDeps) {
   r.post('/tts-test', async (c) => {
     const started = Date.now()
     try {
-      const clip = await tts.makeClip({ text: 'Перевірка голосу.', voice: null, lang: 'uk', chime: false, rate: 1 })
+      const clip = await tts.makeClip({ text: 'Перевірка голосу.', voice: null, lang: deps.config.ttsLang, chime: false, rate: 1 })
       rmSync(clip, { force: true })
       return c.json({ ok: true, ms: Date.now() - started })
     } catch (e) {

@@ -28,7 +28,7 @@ export function parseSource(raw: string): StationSource {
   return r.success ? r.data : { type: 'silence' }
 }
 
-// 12 lowercase hex chars: safe as an icecast mount and in URLs.
+// 12 lowercase letters and digits (a random base64url token without its - and _): safe as an icecast mount and in URLs.
 export const newStationId = () =>
   randomToken(9)
     .replace(/[^a-z0-9]/gi, '')

@@ -254,7 +254,7 @@ export class LlmService {
         throw new LlmError('bad_json', 'The model answer was cut off (max_tokens)')
       }
     } else {
-      const body = {
+      const body: Record<string, unknown> = {
         model,
         messages: [
           { role: 'system', content: sys },
@@ -263,6 +263,8 @@ export class LlmService {
         response_format: { type: 'json_object' },
         stream: false,
       }
+      // the answer limit asked for (the router's thinking models need room); OpenAI renamed the field, the others keep the old one
+      if (opts.maxTokens) body[p === 'openai' ? 'max_completion_tokens' : 'max_tokens'] = opts.maxTokens
       const r = await this.post(`${this.baseUrl(p)}/chat/completions`, headers, body, opts.timeoutMs)
       const j = r as { choices?: { message?: { content?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } }
       const c = j.choices?.[0]?.message?.content
