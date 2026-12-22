@@ -20,7 +20,7 @@ import { MAX_WAIT_SEC, waitReplies } from '../replies'
 import { onAirNow } from '../on-air'
 import { airMessage, checkHourlyLimit } from '../say'
 import { changeSource } from '../source'
-import { levelFields, parseSource, sourceSchema, stationOfUser, userById } from '../stations'
+import { levelFields, parseSource, sourceSchema, stationOfUser, streamUrl, userById } from '../stations'
 import { assertDiskFree } from '../uploads'
 
 export const claudeSessionSchema = z
@@ -36,10 +36,6 @@ const sayBody = z.object({
   // the Claude Code session that sends this: voice replies to the message are handed back to it (GET /api/replies)
   claude_session: claudeSessionSchema.optional(),
 })
-
-export function listenUrl(config: { publicUrl: string }, id: string, token: string) {
-  return `${config.publicUrl}/stream/${id}.mp3?k=${token}`
-}
 
 export const AUDIO_EXT = new Set(['.mp3', '.wav', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.aac'])
 const MAX_FIELD = 4000
@@ -179,7 +175,7 @@ export function apiRoutes(deps: FullDeps) {
         duckDb: st.duckDb,
         ...levelFields(st),
         chime: st.chime,
-        listenUrl: listenUrl(config, st.id, st.listenToken),
+        listenUrl: streamUrl(config, st.id, st.listenToken),
       },
     })
   })
