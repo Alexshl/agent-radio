@@ -37,9 +37,15 @@ export interface ScanResult {
   added: number
   updated: number
   removed: number
+  // indexed tracks that were NOT deleted although they were not found: the scan looked wrong (see keptReason)
+  kept: number
+  keptReason: 'walk_failed' | 'empty' | 'many_missing' | null
   total: number
   at: string
 }
+
+// a scan that finds more than half of the indexed tracks gone (and at least this many) deletes nothing unless an admin forces it
+export const MASS_REMOVAL_MIN = 20
 
 export interface FolderNode {
   path: string
@@ -67,16 +73,22 @@ export class Library {
   ) {}
 
   // Rescans the library. Returns null when a scan is already running.
-  async scan(): Promise<ScanResult | null> {
+  // Tracks are deleted from the index only after a scan that looks sane: a failed walk (an unmounted or unreadable folder), an empty result
+  // or a mass disappearance deletes nothing (playlists, lyrics and notes hang on the track rows). `force` (admin rescan) allows the
+  // mass removal only; a failed or empty walk is never forced.
+  async scan(opts: { force?: boolean } = {}): Promise<ScanResult | null> {
     if (this.scanning) return null
     this.scanning = true
     try {
       const root = resolve(this.config.musicDir)
       const files: string[] = []
+      let walkFailed = false
       try {
         walkAudio(root, files)
-      } catch {
-        // missing library folder: everything indexed counts as removed
+      } catch (e) {
+        // the list may be partial: nothing is deleted after this
+        walkFailed = true
+        console.error('library scan: could not read the music folder:', e instanceof Error ? e.message : e)
       }
       const existing = new Map(
         this.db
@@ -118,13 +130,27 @@ export class Library {
           added++
         }
       }
-      const gone = [...existing.values()].filter((t) => !seen.has(t.path)).map((t) => t.id)
+      let gone = [...existing.values()].filter((t) => !seen.has(t.path)).map((t) => t.id)
+      let keptReason: ScanResult['keptReason'] = null
+      if (gone.length > 0) {
+        if (walkFailed) keptReason = 'walk_failed'
+        else if (seen.size === 0 && existing.size > 0) keptReason = 'empty'
+        else if (gone.length >= MASS_REMOVAL_MIN && gone.length > existing.size / 2 && !opts.force) keptReason = 'many_missing'
+      }
+      let kept = 0
+      if (keptReason) {
+        kept = gone.length
+        gone = []
+        console.error(
+          `library scan: ${kept} of ${existing.size} indexed tracks not found (${keptReason}); nothing deleted${keptReason === 'many_missing' ? ', rescan with force to confirm' : ''}`,
+        )
+      }
       for (let i = 0; i < gone.length; i += 500)
         this.db
           .delete(tracks)
           .where(inArray(tracks.id, gone.slice(i, i + 500)))
           .run()
-      this.last = { added, updated, removed: gone.length, total: this.count(), at: new Date().toISOString() }
+      this.last = { added, updated, removed: gone.length, kept, keptReason, total: this.count(), at: new Date().toISOString() }
       try {
         this.afterScan?.()
       } catch (e) {

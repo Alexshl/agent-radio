@@ -1,6 +1,6 @@
-import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Library } from './library'
 import { resolveInside, writeTrackList } from './music'
 import { addUser, login, setup } from './test-utils'
@@ -40,6 +40,93 @@ describe('library scan', () => {
     const { rmSync } = await import('node:fs')
     rmSync(join(t.music, 'root.opus'))
     expect(await t.library.scan()).toMatchObject({ removed: 1, total: 4 })
+  })
+
+  describe('a scan that looks wrong deletes nothing', () => {
+    const many = (t: T, n: number) => {
+      mkdirSync(join(t.music, 'Sub'), { recursive: true })
+      for (let i = 0; i < n; i++) writeFileSync(join(t.music, 'Sub', `t${i}.mp3`), 'x')
+    }
+
+    it('an unreadable subfolder (partial list)', async () => {
+      const t = setup()
+      many(t, 5)
+      expect(await t.library.scan()).toMatchObject({ total: 5, removed: 0 })
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      chmodSync(join(t.music, 'Sub'), 0o000)
+      try {
+        // the walk fails in Sub: its tracks are not found, but they are not deleted
+        expect(await t.library.scan()).toMatchObject({ removed: 0, kept: 5, keptReason: 'walk_failed', total: 5 })
+        expect(err).toHaveBeenCalled()
+      } finally {
+        chmodSync(join(t.music, 'Sub'), 0o755)
+        err.mockRestore()
+      }
+      rmSync(join(t.music, 'Sub', 't0.mp3'))
+      expect(await t.library.scan()).toMatchObject({ removed: 1, kept: 0, total: 4 })
+    })
+
+    it('a missing music folder', async () => {
+      const t = setup()
+      many(t, 3)
+      await t.library.scan()
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      rmSync(t.music, { recursive: true })
+      expect(await t.library.scan()).toMatchObject({ removed: 0, kept: 3, keptReason: 'walk_failed', total: 3 })
+      err.mockRestore()
+    })
+
+    it('an empty folder while tracks are indexed', async () => {
+      const t = setup()
+      many(t, 3)
+      await t.library.scan()
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      rmSync(join(t.music, 'Sub'), { recursive: true })
+      expect(await t.library.scan()).toMatchObject({ removed: 0, kept: 3, keptReason: 'empty', total: 3 })
+      // a forced scan does not delete after an empty result either
+      expect(await t.library.scan({ force: true })).toMatchObject({ removed: 0, kept: 3, keptReason: 'empty', total: 3 })
+      err.mockRestore()
+    })
+
+    it('more than half of 20+ tracks gone: kept until an admin forces the rescan', async () => {
+      const t = setup()
+      many(t, 30)
+      writeFileSync(join(t.music, 'keep.mp3'), 'x')
+      await t.library.scan()
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      for (let i = 0; i < 20; i++) rmSync(join(t.music, 'Sub', `t${i}.mp3`))
+      expect(await t.library.scan()).toMatchObject({ removed: 0, kept: 20, keptReason: 'many_missing', total: 31 })
+      expect(await t.library.scan({ force: true })).toMatchObject({ removed: 20, kept: 0, keptReason: null, total: 11 })
+      err.mockRestore()
+    })
+
+    it('exactly half, or fewer than 20 gone, is an ordinary removal', async () => {
+      const t = setup()
+      many(t, 40)
+      await t.library.scan()
+      for (let i = 0; i < 20; i++) rmSync(join(t.music, 'Sub', `t${i}.mp3`))
+      expect(await t.library.scan()).toMatchObject({ removed: 20, kept: 0, total: 20 })
+    })
+
+    it('the admin rescan takes ?force=1, the plain one does not force', async () => {
+      const t = setup()
+      many(t, 30)
+      await addUser(t, 'adm@x.io', 'admin')
+      const cookie = await login(t, 'adm@x.io')
+      await t.library.scan()
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      for (let i = 0; i < 25; i++) rmSync(join(t.music, 'Sub', `t${i}.mp3`))
+      const wait = async () => {
+        while (t.library.scanning) await new Promise((r) => setTimeout(r, 5))
+      }
+      expect((await t.req('/api/admin/library/rescan', { method: 'POST', cookie })).status).toBe(200)
+      await wait()
+      expect(t.library.last).toMatchObject({ removed: 0, kept: 25, keptReason: 'many_missing' })
+      expect((await t.req('/api/admin/library/rescan?force=1', { method: 'POST', cookie })).status).toBe(200)
+      await wait()
+      expect(t.library.last).toMatchObject({ removed: 25, kept: 0 })
+      err.mockRestore()
+    })
   })
 
   it('folder tree, search and track list through the API', async () => {

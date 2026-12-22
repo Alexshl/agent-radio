@@ -48,7 +48,7 @@ setInterval(
 const scan = () =>
   deps.library
     .scan()
-    .then((r) => r && console.log(`library scan: +${r.added} ~${r.updated} -${r.removed}, ${r.total} tracks`))
+    .then((r) => r && console.log(`library scan: +${r.added} ~${r.updated} -${r.removed}${r.kept ? ` (kept ${r.kept}: ${r.keptReason})` : ''}, ${r.total} tracks`))
     .catch((e) => console.error('library scan failed:', e instanceof Error ? e.message : e))
 void scan()
 setInterval(scan, 120_000).unref()

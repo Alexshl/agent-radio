@@ -504,7 +504,9 @@ export function adminRoutes(deps: FullDeps) {
   })
   r.post('/library/rescan', (c) => {
     if (library.scanning) return c.json({ started: false, scanning: true })
-    void library.scan().catch((e) => console.error('library scan failed:', e instanceof Error ? e.message : e))
+    // ?force=1 really deletes after a scan that found most of the library gone (the periodic scan never does)
+    const force = c.req.query('force') === '1'
+    void library.scan({ force }).catch((e) => console.error('library scan failed:', e instanceof Error ? e.message : e))
     return c.json({ started: true, scanning: true })
   })
 
