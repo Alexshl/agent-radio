@@ -426,6 +426,8 @@ describe('POST /api/app/replies', () => {
       messages?: { session: string }[]
     }
     const list = radio.last ?? radio.messages ?? []
+    // the list is not empty (the message of the agent is there), so "no routing entry" says something
+    expect(list.map((m) => m.session)).toContain('agparts')
     expect(list.map((m) => m.session)).not.toContain('routing')
     const n = t.db.$client.prepare("select count(*) as n from messages where note = 'routing'").get() as { n: number }
     expect(n.n).toBe(1)
