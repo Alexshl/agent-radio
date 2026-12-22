@@ -76,7 +76,11 @@ describe('piper catalog', () => {
     // a new process reads the cache file
     const again = new PiperCatalog(join(dir, 'cat.json'), join(dir, 'models'), f as unknown as typeof fetch)
     expect(again.voices()).toHaveLength(5)
+    // within a day nothing is fetched; a day later the catalog is refreshed
+    expect(f).toHaveBeenCalledTimes(2)
     clock += 25 * 3600_000
+    await cat.refresh()
+    expect(f).toHaveBeenCalledTimes(3)
   })
 
   it('downloaded voices that the catalog does not know are listed too', () => {

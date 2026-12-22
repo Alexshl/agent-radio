@@ -139,8 +139,10 @@ describe('archive and song card', () => {
     expect(r.body.langs).toEqual([{ lang: 'lv', count: 1 }])
     expect((await get(t, ca, 'archive?lang=lv')).body.songs).toHaveLength(1)
     expect((await get(t, ca, 'archive?q=zzzz')).body.songs).toHaveLength(0)
+    // the titles are the file names: a1.mp3 is x, a2.mp3 is y
     const q = (await get(t, ca, `archive?q=${encodeURIComponent('a1')}`)).body.songs as { trackId: string }[]
-    expect(q.length).toBeLessThanOrEqual(1)
+    expect(q.map((s) => s.trackId)).toEqual([x])
+    expect((await get(t, ca, `archive?q=${encodeURIComponent('a2')}`)).body.songs.map((s: { trackId: string }) => s.trackId)).toEqual([y])
     const mine = await get(t, cb, 'archive')
     expect(mine.body.songs.map((s: { trackId: string }) => s.trackId)).toEqual([y])
     expect((await get(t, undefined, 'archive')).status).toBe(401)

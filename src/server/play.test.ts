@@ -113,7 +113,8 @@ describe('POST /api/play', () => {
     expect(res.status).toBe(413)
     expect(await res.json()).toMatchObject({ error: 'too_large' })
     expect(t.media.probe).not.toHaveBeenCalled()
-    expect(upload(t, token, { bytes: 500 * 1024 })).resolves.toBeTruthy()
+    // under the limit it goes through
+    expect((await upload(t, token, { bytes: 500 * 1024 })).status).toBe(200)
   })
 
   it('rejects files over the duration limit (default 20 min, admin setting)', async () => {

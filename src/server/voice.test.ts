@@ -484,7 +484,9 @@ describe('device-only delivery', () => {
     expect((await state(t, otherCookie, 'nope', 'd1', 'started')).status).toBe(404)
     expect(await msgsOf(await poll(t, otherCookie, 'd9'))).toEqual([])
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'on_air_queued' })
-    expect(other.user.id).not.toBe('')
+    // the refused reports changed nothing for the owner
+    expect(rowOf(t, id)?.status).toBe('onair')
+    expect(other.user.id).not.toBe(rowOf(t, id)?.userId)
     expect((await state(t, cookie, id, 'bad id', 'started')).status).toBe(400)
     expect((await state(t, cookie, id, 'd1', 'bogus')).status).toBe(400)
   })
