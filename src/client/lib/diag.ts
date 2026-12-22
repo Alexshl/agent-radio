@@ -36,8 +36,8 @@ export interface DiagEnv {
 }
 
 // a flag in the URL (?name=1 / ?name=0) wins and is remembered; otherwise the stored value decides
-// TEMPORARY (iOS dictation investigation, 2026-11-15): both flags default to ON for everyone; ?name=0 opts out. Set back to false after.
-export const FLAGS_DEFAULT_ON = true
+// both flags are off by default (the iOS dictation investigation is over); ?name=1 turns one on
+export const FLAGS_DEFAULT_ON = false
 
 export function readFlag(search: string, storage: StorageLike | null, param: string, key: string, defaultOn = FLAGS_DEFAULT_ON): boolean {
   const fromUrl = new URLSearchParams(search).get(param)

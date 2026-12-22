@@ -35,9 +35,13 @@ class FakeAudio implements AudioLike {
   fail = false
   // the next N play() calls reject (an interruption still holds the audio)
   failTimes = 0
+  // hold: play() stays pending until settled by hand (a slow load)
+  hold = false
+  held: { resolve: () => void; reject: (e: unknown) => void }[] = []
   private handlers = new Map<string, (() => void)[]>()
   play() {
     this.playCalls++
+    if (this.hold) return new Promise<void>((resolve, reject) => this.held.push({ resolve, reject }))
     if (this.failTimes > 0) {
       this.failTimes--
       return Promise.reject(new DOMException('interrupted', 'NotAllowedError'))
@@ -82,6 +86,48 @@ function make(stored?: string) {
 }
 
 describe('PlayerController', () => {
+  describe('pause() cancels a pending play()', () => {
+    const abort = () => new DOMException('The play() request was interrupted by a call to pause()', 'AbortError')
+
+    it('a file: the AbortError after pause() is not an error and does not close the bar', async () => {
+      const { ctl, audio } = make()
+      const onError = vi.fn()
+      ctl.onError = onError
+      audio.hold = true
+      ctl.start(track('1'))
+      ctl.pause()
+      audio.held[0].reject(abort())
+      await tick()
+      expect(onError).not.toHaveBeenCalled()
+      expect(ctl.getState()).toMatchObject({ current: { key: 'track:1' }, playing: false, loading: false })
+    })
+
+    it('a play() that succeeds late does not start the paused audio again', async () => {
+      const { ctl, audio } = make()
+      audio.hold = true
+      ctl.start(track('1'))
+      ctl.pause()
+      audio.held[0].resolve()
+      await tick()
+      expect(ctl.getState()).toMatchObject({ playing: false, loading: false })
+    })
+
+    it('a live stream being (re)opened: the AbortError does not reconnect or report an error', async () => {
+      const { ctl, audio } = make()
+      const onError = vi.fn()
+      ctl.onError = onError
+      audio.hold = true
+      ctl.start(live)
+      ctl.recover()
+      ctl.pause()
+      for (const h of audio.held) h.reject(abort())
+      await tick()
+      expect(onError).not.toHaveBeenCalled()
+      expect(ctl.getState()).toMatchObject({ playing: false, loading: false, reconnecting: false })
+      expect(audio.playCalls).toBe(2)
+    })
+  })
+
   it('starts a source and reports it as playing', async () => {
     const { ctl, audio } = make()
     ctl.toggle(track('1'))
