@@ -19,6 +19,11 @@ final class RadioPlayer: NSObject, ObservableObject {
         didSet {
             UserDefaults.standard.set(quality.rawValue, forKey: "stream-quality")
             log.add("quality \(quality.rawValue)")
+            // the auto state belongs to the auto setting only
+            auto.clear()
+            autoLight = false
+            recoverTask?.cancel()
+            recoverTask = nil
             if wantsPlaying { startFresh("quality changed") }
         }
     }
@@ -27,27 +32,48 @@ final class RadioPlayer: NSObject, ObservableObject {
     /// auto mode is on the light stream now
     @Published private(set) var autoLight = false
     @Published private(set) var playingLight = false
-    private var drops: [Date] = []
-    private var lastDrop: Date?
-    private static let troubleCount = 2, troubleWindow: TimeInterval = 60, recover: TimeInterval = 300
+    private var auto = AutoQuality()
+    private var recoverTask: Task<Void, Never>?
 
     /// the start of a reconnect episode; 2 within 60 s move auto to the light stream
     private func registerDrop() {
-        let now = Date()
-        lastDrop = now
-        guard quality == .auto, loURL != nil, !autoLight else { return }
-        drops = drops.filter { now.timeIntervalSince($0) < Self.troubleWindow } + [now]
-        if drops.count >= Self.troubleCount {
+        if auto.registerDrop(at: Date(), canGoLight: quality == .auto && loURL != nil) {
             autoLight = true
-            drops = []
             log.add("auto: switching to the light stream")
         }
+        // every drop on the light stream postpones the way back
+        armRecover()
+    }
+
+    /// auto, on the light stream: after 5 quiet minutes the main stream is opened again (a normal fresh start)
+    private func armRecover() {
+        recoverTask?.cancel()
+        recoverTask = nil
+        guard quality == .auto, auto.light else { return }
+        let wait = auto.recoverDelay(at: Date())
+        recoverTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.recoverFired()
+        }
+    }
+
+    private func recoverFired() {
+        recoverTask = nil
+        guard quality == .auto, auto.light else { return }
+        guard auto.recoverDue(at: Date()) else { armRecover(); return }
+        // not playing: the next start decides, chooseURL sees the quiet time
+        guard wantsPlaying else { return }
+        startFresh("auto: quiet time over")
     }
 
     private func chooseURL(_ base: URL) -> URL {
         guard let lo = loURL else { playingLight = false; return base }
-        if quality == .auto, autoLight, let last = lastDrop, Date().timeIntervalSince(last) >= Self.recover {
+        if quality == .auto, auto.recoverDue(at: Date()) {
+            auto.clear()
             autoLight = false
+            recoverTask?.cancel()
+            recoverTask = nil
             log.add("auto: 5 quiet minutes, back to the main stream")
         }
         let light = quality == .low || (quality == .auto && autoLight)
@@ -55,7 +81,7 @@ final class RadioPlayer: NSObject, ObservableObject {
         return light ? lo : base
     }
 
-    private static let keychainAccount = "stream-url"
+    static let keychainAccount = "stream-url"
     private static let stuckWaitingSeconds: UInt64 = 10
 
     private var player = AVPlayer()
@@ -103,6 +129,7 @@ final class RadioPlayer: NSObject, ObservableObject {
         apply(.userStop)
         Keychain.delete(account: Self.keychainAccount)
         streamURL = nil
+        loURL = nil
         log.add("stream url removed")
     }
 
@@ -122,10 +149,13 @@ final class RadioPlayer: NSObject, ObservableObject {
             if wantsPlaying { holdBackground("interruption") }
         case .stopAll:
             cancelTimers()
+            recoverTask?.cancel()
+            recoverTask = nil
             teardownItem()
             attempt = 0
             releaseBackground()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            // two-channel mode owns the session: headphones out or a stray stop must not switch it off
+            if !Self.remoteSuppressed { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         case .startFresh:
             startFresh("\(event)")
         case .rebuildAndStart:
@@ -142,6 +172,8 @@ final class RadioPlayer: NSObject, ObservableObject {
         retryTask?.cancel()
         retryTask = nil
         guard wantsPlaying, let base = streamURL else { releaseBackground(); return }
+        // the two-channel player owns the audio session and the stray start is undone by it
+        guard !Self.remoteSuppressed else { log.add("start (\(reason)) ignored: two-channel mode"); return }
         holdBackground(reason)
         do {
             try activateSession()
@@ -154,6 +186,7 @@ final class RadioPlayer: NSObject, ObservableObject {
         teardownItem()
 
         let newItem = AVPlayerItem(url: StreamLink.fresh(chooseURL(base)))
+        if quality == .auto, auto.light, recoverTask == nil { armRecover() }
         newItem.preferredForwardBufferDuration = 2
         let output = AVPlayerItemMetadataOutput(identifiers: nil)
         output.setDelegate(self, queue: .main)
@@ -348,6 +381,8 @@ final class RadioPlayer: NSObject, ObservableObject {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }
         log.add("route change reason=\(raw.map(String.init) ?? "?"), outputs=\(outputs)")
         if reason == .oldDeviceUnavailable {
+            // two-channel mode handles the headphones itself (voice held, music switched off) and keeps its session
+            if Self.remoteSuppressed { log.add("route lost: left to two-channel mode"); return }
             apply(.routeOldDeviceUnavailable)
         }
     }

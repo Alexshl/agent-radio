@@ -53,27 +53,52 @@ enum Keychain {
          kSecAttrAccount as String: account]
     }
 
-    static func save(_ value: String, account: String) {
+    /// Readable after the first unlock so playback can restart with the screen locked; never leaves this device (no backup, no sync).
+    private static let accessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+    /// updates the item in place (the old value stays if that fails), adds it when there is none
+    @discardableResult
+    static func save(_ value: String, account: String) -> Bool {
         let data = Data(value.utf8)
-        SecItemDelete(baseQuery(account) as CFDictionary)
+        let attrs: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: accessible]
+        let updated = SecItemUpdate(baseQuery(account) as CFDictionary, attrs as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
         var query = baseQuery(account)
-        query[kSecValueData as String] = data
-        // Readable after the first unlock so playback can restart with the screen locked.
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(query as CFDictionary, nil)
+        query.merge(attrs) { $1 }
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
-    static func load(account: String) -> String? {
+    /// the value and the Keychain status of reading it (errSecItemNotFound: there is none)
+    static func read(account: String) -> (value: String?, status: OSStatus) {
         var query = baseQuery(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return (nil, status) }
+        return (String(data: data, encoding: .utf8), status)
     }
+
+    static func load(account: String) -> String? { read(account: account).value }
 
     static func delete(account: String) {
         SecItemDelete(baseQuery(account) as CFDictionary)
+    }
+
+    static let migratedKey = "keychain-this-device-only"
+
+    /// Once per install: items saved by earlier builds (AfterFirstUnlock, which backups carry to another phone) get the
+    /// ThisDeviceOnly class. An item is re-saved only after it was read, in place, so the value is never lost.
+    /// The flag is set only when every account was read or is absent; a locked Keychain tries again next launch.
+    static func migrateOnce(accounts: [String], defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: migratedKey) else { return }
+        var done = true
+        for account in accounts {
+            let r = read(account: account)
+            if let v = r.value { if !save(v, account: account) { done = false } }
+            else if r.status != errSecItemNotFound { done = false }
+        }
+        if done { defaults.set(true, forKey: migratedKey) }
     }
 }

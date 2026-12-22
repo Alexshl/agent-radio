@@ -4,14 +4,44 @@ import XCTest
 private final class MockTransport: VoiceTransport, @unchecked Sendable {
     var reports: [(id: String, state: String)] = []
     var failReports = 0
-    func queue() async throws -> QueueInfo { .silence }
+    var queueCalls = 0
+    var queueFailures = 0
+    var queueResult: QueueInfo = .silence
+    /// holds the clip download until the test lets it go
+    var audioGate: (() async -> Void)?
+    func queue() async throws -> QueueInfo {
+        queueCalls += 1
+        if queueFailures > 0 { queueFailures -= 1; throw ApiError.http(503) }
+        return queueResult
+    }
     func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] { [] }
     func voiceState(id: String, device: String, state: String) async throws {
         if failReports > 0 { failReports -= 1; throw ApiError.http(500) }
         reports.append((id, state))
     }
     func voiceDeviceGone(device: String) async throws {}
-    func voiceAudio(path: String) async throws -> Data { Data() }
+    func voiceAudio(path: String) async throws -> Data { await audioGate?(); return Data() }
+}
+
+/// a playback that can be held in its loading phase: cancel() makes the load come back without a sound
+@MainActor
+private final class LoadingPlayback: VoicePlayback {
+    var events: [String] = []
+    var blockNext = true
+    var gate: CheckedContinuation<Void, Never>?
+    private var stale = false
+    func play(_ m: VoiceMessage, started: @escaping @MainActor () -> Void) async -> Bool {
+        events.append("load \(m.id)")
+        if blockNext {
+            blockNext = false
+            await withCheckedContinuation { gate = $0 }
+            if stale { stale = false; events.append("silent \(m.id)"); return false }
+        }
+        started()
+        events.append("sound \(m.id)")
+        return true
+    }
+    func cancel() { stale = true }
 }
 
 @MainActor
@@ -181,5 +211,137 @@ final class TwoChannelTests: XCTestCase {
         XCTAssertEqual(TwoChannelPlayer.gain(p.musicLevel), 0.1, accuracy: 0.001)
         p.adoptStationLevels(musicDb: 0, voiceDb: 0)
         XCTAssertEqual(TwoChannelPlayer.gain(p.musicLevel), 0.1, accuracy: 0.001)
+    }
+
+    // MARK: Hold and cancel while a clip loads
+
+    func testCancelWhileLoadingMakesNoSound() async {
+        let t = MockTransport()
+        var release: CheckedContinuation<Void, Never>?
+        t.audioGate = { await withCheckedContinuation { release = $0 } }
+        let clip = ClipVoicePlayback(transport: { t }, log: { _ in })
+        var spoke = false, started = false
+        clip.willSpeak = { spoke = true }
+        let m = message("m1")
+        let task = Task { await clip.play(m) { started = true } }
+        while release == nil { await Task.yield() }
+        XCTAssertTrue(clip.loading)
+        clip.cancel()
+        release?.resume()
+        let ok = await task.value
+        XCTAssertFalse(ok)
+        XCTAssertFalse(spoke, "no duck, no sound")
+        XCTAssertFalse(started)
+        XCTAssertFalse(clip.loading)
+    }
+
+    func testTaskCancelledWhileLoadingMakesNoSound() async {
+        let t = MockTransport()
+        var release: CheckedContinuation<Void, Never>?
+        t.audioGate = { await withCheckedContinuation { release = $0 } }
+        let clip = ClipVoicePlayback(transport: { t }, log: { _ in })
+        var spoke = false
+        clip.willSpeak = { spoke = true }
+        let m = message("m1")
+        let task = Task { await clip.play(m) {} }
+        while release == nil { await Task.yield() }
+        task.cancel()
+        release?.resume()
+        let ok = await task.value
+        XCTAssertFalse(ok)
+        XCTAssertFalse(spoke)
+    }
+
+    func testHoldWhileLoadingRequeuesAndPlaysOnceAfterRelease() async {
+        let t = MockTransport(), p = LoadingPlayback()
+        let c = VoiceChannel(deviceId: "dev", transport: { t }, playback: p, log: { _ in }, sleep: { _ in })
+        c.ingest([message("m1")])
+        while p.gate == nil { await Task.yield() }
+        c.hold("route", "test")
+        p.cancel()
+        p.gate?.resume()
+        await c.settle()
+        XCTAssertEqual(p.events, ["load m1", "silent m1"])
+        XCTAssertTrue(t.reports.isEmpty, "not reported failed")
+        c.release("route", "test")
+        await c.settle()
+        XCTAssertEqual(p.events, ["load m1", "silent m1", "load m1", "sound m1"])
+        XCTAssertEqual(t.reports.map { $0.state }, ["started", "played"])
+    }
+
+    func testRequeuedMessageGoesBeforeTheOthers() async {
+        let t = MockTransport(), p = LoadingPlayback()
+        let c = VoiceChannel(deviceId: "dev", transport: { t }, playback: p, log: { _ in }, sleep: { _ in })
+        c.ingest([message("m1"), message("m2")])
+        while p.gate == nil { await Task.yield() }
+        c.hold("call", "test")
+        p.cancel()
+        p.gate?.resume()
+        await c.settle()
+        c.release("call", "test")
+        await c.settle()
+        XCTAssertEqual(p.events.filter { $0.hasPrefix("sound") }, ["sound m1", "sound m2"])
+        XCTAssertEqual(t.reports.map { "\($0.id):\($0.state)" }, ["m1:started", "m1:played", "m2:started", "m2:played"])
+    }
+
+    func testReleaseRightAfterHoldStillPlaysTheMessage() async {
+        let t = MockTransport(), p = LoadingPlayback()
+        let c = VoiceChannel(deviceId: "dev", transport: { t }, playback: p, log: { _ in }, sleep: { _ in })
+        c.ingest([message("m1")])
+        while p.gate == nil { await Task.yield() }
+        c.hold("route", "test")
+        p.cancel()
+        c.release("route", "test")   // while the drain is still winding down: this kick must not be lost
+        p.gate?.resume()
+        await c.settle()
+        XCTAssertEqual(p.events, ["load m1", "silent m1", "load m1", "sound m1"])
+        XCTAssertEqual(t.reports.map { $0.state }, ["started", "played"])
+    }
+
+    func testStoppedDrainDoesNotDisturbANewOne() async {
+        let t = MockTransport(), p = LoadingPlayback()
+        // the poll loop really waits here, it must not spin
+        let c = VoiceChannel(deviceId: "dev", transport: { t }, playback: p, log: { _ in }, sleep: { _ in try? await Task.sleep(nanoseconds: 20_000_000) })
+        c.start()
+        c.ingest([message("m1")])
+        while p.gate == nil { await Task.yield() }
+        c.stop()
+        c.start()
+        c.ingest([message("m2")])   // a new drain begins while the old one is still waiting for its load
+        p.gate?.resume()
+        await c.settle()
+        XCTAssertEqual(p.events.filter { $0.hasPrefix("sound") }, ["sound m2"])
+        c.stop()
+    }
+
+    // MARK: Retry of the relay
+
+    func testRetryDelayIsTheBackoffFlooredAtThreeSeconds() {
+        XCTAssertEqual((0..<9).map { MusicChannel.retryDelay(attempt: $0) }, [3, 3, 3, 4, 8, 16, 32, 60, 60])
+    }
+
+    func testFailedFirstQueueFetchIsRetriedWithBackoff() async {
+        let t = MockTransport()
+        t.queueFailures = 6
+        var delays: [TimeInterval] = []
+        let m = MusicChannel(transport: { t }, log: { _ in }, sleep: { delays.append($0) })
+        let ok = await m.refresh()
+        XCTAssertFalse(ok)
+        for _ in 0..<500 where m.info == nil { await Task.yield() }
+        XCTAssertEqual(m.info, .silence)
+        XCTAssertEqual(delays, [3, 3, 3, 4, 8, 16])
+        XCTAssertEqual(t.queueCalls, 7)
+        m.stop()
+    }
+
+    func testStopCancelsTheRetry() async {
+        let t = MockTransport()
+        t.queueFailures = 100
+        let m = MusicChannel(transport: { t }, log: { _ in }, sleep: { _ in try? await Task.sleep(nanoseconds: 60_000_000_000) })
+        await m.refresh()
+        XCTAssertEqual(t.queueCalls, 1)
+        m.stop()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(t.queueCalls, 1)
     }
 }

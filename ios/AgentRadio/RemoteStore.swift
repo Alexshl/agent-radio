@@ -20,17 +20,32 @@ final class RemoteStore: NSObject, ObservableObject {
     @Published private(set) var waitVoice: Bool?
 
     private static let originKey = "server-host"
-    private static let tokenAccount = "app-session"
+    static let tokenAccount = "app-session"
     private var pollTask: Task<Void, Never>?
     private weak var player: RadioPlayer?
     private var authSession: ASWebAuthenticationSession?
     private var verifier: String?
+    /// bumped by every sign-out: answers of requests that began before it are dropped
+    private var epoch = 0
+    /// set by the app: ends the local side of the session (voice reply, two-channel mode, playback, the stream link);
+    /// returns the task that sends DELETE voice/device, which the logout call waits for
+    var onSignOut: (() -> Task<Void, Never>?)?
 
     init(player: RadioPlayer) {
         self.player = player
         super.init()
-        origin = UserDefaults.standard.string(forKey: Self.originKey).flatMap(URL.init(string:))
+        origin = Self.savedOrigin(UserDefaults.standard)
         signedIn = origin != nil && Keychain.load(account: Self.tokenAccount) != nil
+    }
+
+    /// the saved server address; an http one (from an older build) counts as signed out: its token is dropped
+    static func savedOrigin(_ defaults: UserDefaults) -> URL? {
+        guard let url = defaults.string(forKey: originKey).flatMap(URL.init(string:)) else { return nil }
+        guard url.scheme?.lowercased() == "https" else {
+            Keychain.delete(account: tokenAccount)
+            return nil
+        }
+        return url
     }
 
     var currentApi: Api? { api }
@@ -42,15 +57,15 @@ final class RemoteStore: NSObject, ObservableObject {
 
     // MARK: - Server and sign-in
 
-    /// Accepts "music.example.com" or a full URL; returns the origin.
+    /// Accepts "music.example.com" or an https:// URL; returns the origin. http:// is refused: the session token must not travel in clear.
     static func parseOrigin(_ raw: String) -> URL? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
         if !text.contains("://") { text = "https://" + text }
         guard let url = URL(string: text), let host = url.host, host.contains("."),
-              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
+              url.scheme?.lowercased() == "https" else { return nil }
         var c = URLComponents()
-        c.scheme = scheme
+        c.scheme = "https"
         c.host = host
         c.port = url.port
         return c.url
@@ -58,7 +73,7 @@ final class RemoteStore: NSObject, ObservableObject {
 
     /// Opens the site in the system browser sheet: password and passkey sign-in both work there.
     func signIn(server raw: String) {
-        guard let url = Self.parseOrigin(raw) else { notice = "Невірна адреса сервера"; return }
+        guard let url = Self.parseOrigin(raw) else { notice = tr("server.invalid"); return }
         origin = url
         UserDefaults.standard.set(url.absoluteString, forKey: Self.originKey)
         // PKCE: only this app, holding the verifier, can trade the code the site returns
@@ -77,7 +92,7 @@ final class RemoteStore: NSObject, ObservableObject {
         session.prefersEphemeralWebBrowserSession = false
         authSession = session
         signingIn = true
-        if !session.start() { signingIn = false; notice = "Не вдалося відкрити вхід" }
+        if !session.start() { signingIn = false; notice = tr("signin.openFailed") }
     }
 
     private func finishSignIn(_ callback: URL?, _ error: Error?) {
@@ -87,7 +102,7 @@ final class RemoteStore: NSObject, ObservableObject {
               let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
             signingIn = false
-            notice = "Вхід не вдався"
+            notice = tr("signin.failed")
             return
         }
         self.verifier = nil
@@ -100,7 +115,7 @@ final class RemoteStore: NSObject, ObservableObject {
                 player?.log.add("signed in, host=\(origin.host ?? "?")")
                 start()
             } catch {
-                notice = "Вхід не вдався"
+                notice = tr("signin.failed")
             }
         }
     }
@@ -110,14 +125,25 @@ final class RemoteStore: NSObject, ObservableObject {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
-    func signOut() {
+    /// `logout`: also ends the session on the server (a sign-out by the user); an expired session (401) only cleans up here
+    func signOut(logout: Bool = true) {
+        // the session as it is now: the logout must carry this token, whatever is signed in by the time it goes out
+        let ended = logout ? api : nil
+        epoch += 1
         stop()
+        // before the token is deleted: the two-channel stop reads it for DELETE voice/device
+        let departure = onSignOut?()
         Keychain.delete(account: Self.tokenAccount)
         signedIn = false
         radio = nil
         live = nil
         folders = nil
         player?.log.add("signed out")
+        guard let ended else { return }
+        Task {
+            await departure?.value
+            do { try await ended.logout() } catch { await MainActor.run { player?.log.add("logout request failed (ignored)") } }
+        }
     }
 
     // MARK: - Data
@@ -141,27 +167,41 @@ final class RemoteStore: NSObject, ObservableObject {
 
     func refresh() async {
         guard let api else { return }
+        let ep = epoch
         do {
             let r = try await api.radio()
+            // signed out while it was loading: nothing is written back (the stream link least of all)
+            guard ep == epoch else { return }
             radio = r
             player?.loURL = r.station.listenLoUrl.flatMap(StreamLink.parse)
             if let url = StreamLink.parse(r.station.listenUrl), player?.streamURL != url {
                 player?.saveURL(url.absoluteString)
             }
-            if folders == nil { folders = try? await api.folders() }
+            if folders == nil {
+                let f = try? await api.folders()
+                guard ep == epoch else { return }
+                folders = f
+            }
             await refreshLive()
-        } catch { handle(error) }
+        } catch { handle(error, epoch: ep) }
     }
 
     private func refreshLive() async {
         guard let api else { return }
-        do { live = try await api.live() } catch { handle(error) }
+        let ep = epoch
+        do {
+            let l = try await api.live()
+            guard ep == epoch else { return }
+            live = l
+        } catch { handle(error, epoch: ep) }
     }
 
-    private func handle(_ error: Error) {
+    /// `epoch`: the sign-out count when the request began; an answer to an older session does not end the new one
+    private func handle(_ error: Error, epoch ep: Int? = nil) {
+        guard ep == nil || ep == epoch else { return }
         if case ApiError.unauthorized = error {
-            signOut()
-            notice = "Сесія закінчилась, увійдіть знову"
+            signOut(logout: false)
+            notice = tr("session.expired")
         }
     }
 
@@ -171,7 +211,7 @@ final class RemoteStore: NSObject, ObservableObject {
         guard let api, busy == nil else { return }
         busy = key
         Task {
-            do { try await api.setSource(s) } catch { handle(error); notice = "Не вдалося перемкнути" }
+            do { try await api.setSource(s) } catch { handle(error); notice = tr("notice.switchFailed") }
             await refresh()
             busy = nil
         }
@@ -181,7 +221,7 @@ final class RemoteStore: NSObject, ObservableObject {
         guard let api else { return }
         waitVoice = on
         Task {
-            do { try await api.setWaitVoice(on) } catch { handle(error); notice = "Не вдалося змінити налаштування" }
+            do { try await api.setWaitVoice(on) } catch { handle(error); notice = tr("notice.settingFailed") }
             await refresh()
             waitVoice = nil
         }
@@ -191,7 +231,7 @@ final class RemoteStore: NSObject, ObservableObject {
         guard let api else { return }
         musicOn = on
         Task {
-            do { try await api.setMusic(on) } catch { handle(error); notice = "Не вдалося перемкнути музику" }
+            do { try await api.setMusic(on) } catch { handle(error); notice = tr("notice.musicFailed") }
             await refresh()
             musicOn = nil
         }
@@ -200,7 +240,7 @@ final class RemoteStore: NSObject, ObservableObject {
     func setLevels(music: Double? = nil, voice: Double? = nil) {
         guard let api else { return }
         Task {
-            do { try await api.setLevels(music: music, voice: voice) } catch { handle(error); notice = "Не вдалося зберегти" }
+            do { try await api.setLevels(music: music, voice: voice) } catch { handle(error); notice = tr("notice.saveFailed") }
         }
     }
 
@@ -211,11 +251,14 @@ final class RemoteStore: NSObject, ObservableObject {
             do {
                 let r = id != nil ? try await api.replay(id: id!) : try await api.replay(count: count ?? 1)
                 switch r.status {
-                case "skipped": notice = "Ніхто не слухає — повтор не потрібен"
-                case "waiting": notice = "Повтор у черзі"
-                default: notice = "Повтор в ефірі"
+                case "skipped": notice = tr("replay.skipped")
+                case "waiting": notice = tr("replay.waiting")
+                default: notice = tr("replay.onAir")
                 }
-            } catch { handle(error); notice = "Не вдалося повторити" }
+            } catch {
+                handle(error)
+                if case ApiError.rateLimited = error { notice = tr("replay.rateLimited") } else { notice = tr("replay.failed") }
+            }
             busy = nil
         }
     }

@@ -100,6 +100,8 @@ final class TwoChannelPlayer: ObservableObject {
     private var musicChannel: MusicChannel?
     private var voiceChannel: VoiceChannel?
     private var voicePlayback: ClipVoicePlayback?
+    /// DELETE voice/device of the last stop(); sign-out sends its logout after it
+    private(set) var departure: Task<Void, Never>?
     private var otherAudioTask: Task<Void, Never>?
     private var silent: AVAudioPlayer?
     private var cancellables = Set<AnyCancellable>()
@@ -165,8 +167,9 @@ final class TwoChannelPlayer: ObservableObject {
             self.musicChannel?.setVolume(self.musicBase * Self.duckVolume)
             self.log("music ducked to \(Self.duckVolume)")
         }
-        playback.didSpeak = { [weak self] in
-            guard let self else { return }
+        playback.didSpeak = { [weak self, weak playback] in
+            // a clip cut by stop() ends after it: the session may already belong to the recording of a voice reply
+            guard let self, self.isActive, let playback, self.voicePlayback === playback else { return }
             self.speaking = false
             self.endDuck()
         }
@@ -207,7 +210,7 @@ final class TwoChannelPlayer: ObservableObject {
         otherAudioTask = nil
         localTask?.cancel()
         localTask = nil
-        voiceChannel?.stop()
+        departure = voiceChannel?.stop()
         voiceChannel = nil
         voicePlayback = nil
         musicChannel?.stop()
@@ -238,7 +241,7 @@ final class TwoChannelPlayer: ObservableObject {
             guard let self else { return }
             guard let opened = await self.library.open(id) else {
                 self.log("phone folder cannot be opened")
-                self.note = "Папку не відкрито, додайте її знову"
+                self.note = tr("music.folderFailed")
                 return
             }
             guard !Task.isCancelled, let m = self.musicChannel else { opened.release(); return }
@@ -347,13 +350,20 @@ final class TwoChannelPlayer: ObservableObject {
         })
     }
 
+    /// cuts the clip that sounds now or is still loading; the hold is set first, so the message goes back to the queue
+    private func cutVoice(_ why: String = "clip cut") {
+        guard speaking || voicePlayback?.loading == true else { return }
+        log("voice: \(why)")
+        voicePlayback?.cancel()
+    }
+
     /// headphones out: the voice must not go on through the speaker (private text); hold it until they are back or play is pressed
     private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
         guard isActive, let reason else { return }
         if reason == .oldDeviceUnavailable {
             log("route lost: holding the voice, pausing the music")
             voiceChannel?.hold("route", "route lost")
-            if speaking { voicePlayback?.cancel() }
+            cutVoice()
             setMusicOn(false, "headphones out")
         } else if reason == .newDeviceAvailable {
             voiceChannel?.release("route", "new output")
@@ -370,6 +380,7 @@ final class TwoChannelPlayer: ObservableObject {
         if t == 1, speaking { log("voice: clip interrupted"); voicePlayback?.cancel() }
         if t == 1 {
             if inCall || !media {
+                if !speaking { cutVoice() }   // a clip still loading must not start under the call or the recorder
                 // a phone call, dictation or a voice recorder: no sound from us at all until it ends
                 micTaken = true
                 voiceChannel?.hold("interruption", inCall ? "phone call" : "another app took the audio (mic?)")
@@ -408,8 +419,8 @@ final class TwoChannelPlayer: ObservableObject {
     private func callsChanged() {
         guard isActive else { return }
         if inCall {
-            if speaking { log("voice: clip cut by a call"); voicePlayback?.cancel() }
             voiceChannel?.hold("call", "phone call")
+            cutVoice("clip cut by a call")
             musicChannel?.yieldToOtherAudio(true)
         } else {
             voiceChannel?.release("call", "call ended")

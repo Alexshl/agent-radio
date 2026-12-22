@@ -80,7 +80,17 @@ struct ReplayResult: Decodable { let status: String; let ids: [String] }
 
 struct Empty: Decodable {}
 
-enum ApiError: Error { case unauthorized, http(Int), bad }
+/// rateLimited: HTTP 429 (rate_limited), try again in a minute
+enum ApiError: Error { case unauthorized, rateLimited, http(Int), bad }
+
+/// the body of POST /api/app/diag; the server takes at most 8 KiB and 100 events
+struct DiagBody: Encodable {
+    private struct E: Encodable { let t: Double; let type: String; let data: [String: String] }
+    private let events: [E]
+    init(events: [(t: Double, msg: String)]) {
+        self.events = events.map { E(t: $0.t, type: "ios", data: ["msg": String($0.msg.prefix(300))]) }
+    }
+}
 
 // MARK: - Client
 
@@ -119,6 +129,7 @@ struct Api {
         let (data, resp) = try await Self.session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw ApiError.bad }
         if http.statusCode == 401 { throw ApiError.unauthorized }
+        if http.statusCode == 429 { throw ApiError.rateLimited }
         guard (200..<300).contains(http.statusCode) else { throw ApiError.http(http.statusCode) }
         return data
     }
@@ -137,6 +148,8 @@ struct Api {
             let (data, resp) = try await Self.session.data(for: req)
             guard let http = resp as? HTTPURLResponse else { throw ApiError.bad }
             if http.statusCode == 401 { throw ApiError.unauthorized }
+            // before the JSON body is tried as T: a 429 body is an error, whatever it decodes to
+            if http.statusCode == 429 { throw ApiError.rateLimited }
             await MainActor.run { Api.trace?("upload \(path): \(raw.0.count) B → HTTP \(http.statusCode) \(String(data: data.prefix(300), encoding: .utf8) ?? "")") }
             // the reply endpoint answers {status:'failed', error} with a 2xx or an error code with a JSON body
             if !(200..<300).contains(http.statusCode), (try? JSONDecoder().decode(T.self, from: data)) == nil { throw ApiError.http(http.statusCode) }
@@ -190,9 +203,12 @@ struct Api {
     }
 
     func diag(_ events: [(t: Double, msg: String)]) async throws {
-        struct E: Encodable { let t: Double; let type: String; let data: [String: String] }
-        struct B: Encodable { let events: [E] }
-        _ = try await request("POST", "app/diag", body: B(events: events.map { E(t: $0.t, type: "ios", data: ["msg": String($0.msg.prefix(300))]) }))
+        _ = try await request("POST", "app/diag", body: DiagBody(events: events))
+    }
+
+    /// POST /api/auth/logout: ends the session on the server; best effort, the caller ignores errors
+    func logout() async throws {
+        _ = try await request("POST", "auth/logout")
     }
 
     func replay(count: Int) async throws -> ReplayResult {

@@ -30,6 +30,14 @@ Keeping it installed:
 2. Open the app, tap Paste, then Save. The link is stored in the Keychain; the screen then shows only the host and a masked token. "Remove link" deletes it.
 3. Tap the big Play button. Stop sets "do not resume"; Play and the lock screen play button both reconnect fresh.
 
+## Server and sign-in
+
+- The server address must be `https://` (a bare domain gets `https://`); `http://` is refused, because the session token would travel in clear. An `http` address saved by an older build counts as signed out.
+- «Вийти» (Sign out) also calls `POST /api/auth/logout` (best effort, after the two-channel `DELETE voice/device`), stops playback and two-channel mode, drops a voice reply in progress and removes the stream link from the Keychain. An expired session (401) does the same cleanup without the logout call.
+- Keychain items use `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (no backup or sync to another phone); items of earlier builds are migrated once at launch.
+- Diagnostics (`POST /api/app/diag`) go in batches of at most 7 KB and 100 events; a 413 halves the batch.
+- Stream quality «Авто»: two drops within 60 s go to the 64k stream; after 5 quiet minutes the main stream is opened again (as in the web player, `docs/stream-quality.md`).
+
 ## Two-channel mode
 
 The setting «Режим відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`, the default) and «Два канали»:
@@ -64,4 +72,4 @@ Background keep-alive (compile flag `BACKGROUND_KEEPALIVE`):
 
 Open the Log row at the bottom of the screen: the last 200 events with timestamps (interruption began/ended with raw options and reason, route changes, reconnects, errors, ICY titles). Tap "Copy log" and paste it where you need it. To learn what dictation sends: play, dictate in another app, return, and copy the log.
 
-The UI is Ukrainian by default with an English fallback (`AgentRadio/uk.lproj`, `AgentRadio/en.lproj`).
+The UI is Ukrainian by default, English on phones set to English (`AgentRadio/uk.lproj`, `AgentRadio/en.lproj`: `Localizable.strings`, `Localizable.stringsdict` for the track plurals, `InfoPlist.strings` for the microphone text). `CFBundleDevelopmentRegion` stays `uk`. A test checks that both languages have the same keys and that every key used in the code exists.

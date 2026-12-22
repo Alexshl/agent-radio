@@ -18,19 +18,19 @@ struct RemoteView: View {
             Group {
                 if store.signedIn { remote } else { SignInView() }
             }
-            .navigationTitle(Text(verbatim: "Пульт"))
+            .navigationTitle(Text("remote.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { if store.signedIn { StatusPill() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button { showLog = true } label: { Label("Журнал", systemImage: "list.bullet.rectangle") }
+                        Button { showLog = true } label: { Label("log.title", systemImage: "list.bullet.rectangle") }
                         #if VOICE_PROBE
                         Button { showProbe = true } label: { Label("Проверка голоса", systemImage: "waveform.badge.mic") }
                         #endif
                         if store.signedIn {
-                            Button(role: .destructive) { twoChannel.stop(); store.signOut() } label: {
-                                Label("Вийти", systemImage: "rectangle.portrait.and.arrow.right")
+                            Button(role: .destructive) { store.signOut() } label: {
+                                Label("menu.signout", systemImage: "rectangle.portrait.and.arrow.right")
                             }
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
@@ -92,15 +92,15 @@ private struct SignInView: View {
     var body: some View {
         Form {
             Section {
-                TextField(text: $server) { Text(verbatim: "radio.example.com") }
+                TextField(text: $server) { Text("server.placeholder") }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .textContentType(.URL)
             } header: {
-                Text(verbatim: "Сервер")
+                Text("server.title")
             } footer: {
-                Text(verbatim: "Вхід відкриється на сторінці сайту: можна паролем або passkey.")
+                Text("signin.footer")
             }
             Section {
                 Button {
@@ -108,7 +108,7 @@ private struct SignInView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        if store.signingIn { ProgressView() } else { Text(verbatim: "Увійти").bold() }
+                        if store.signingIn { ProgressView() } else { Text("signin.button").bold() }
                         Spacer()
                     }
                 }
@@ -130,7 +130,7 @@ private struct StatusPill: View {
         let n = store.live?.listeners ?? 0
         HStack(spacing: 6) {
             Circle().fill(up && n > 0 ? Color.green : Color.secondary).frame(width: 8, height: 8)
-            Text(verbatim: !up ? "Офлайн" : n == 0 ? "Нікого" : "В ефірі · \(n)")
+            Text(verbatim: !up ? tr("status.offline") : n == 0 ? tr("status.nobody") : tr("status.onAirCount", n))
                 .font(.footnote.weight(.medium))
                 .monospacedDigit()
         }
@@ -161,14 +161,14 @@ private struct LiveState: View {
 
     private func state(at now: Date) -> (String, Color) {
         // no /stream is open in two-channel mode, so there is no stream state to show
-        if twoChannel.isActive { return ("● Два канали", .green) }
-        if !radio.wantsPlaying { return ("Не слухаєте", .secondary) }
-        if store.live?.up == false { return ("● Ефір недоступний", .red) }
-        if radio.isPlaying { return ("● Наживо", .green) }
+        if twoChannel.isActive { return (tr("live.twoChannels"), .green) }
+        if !radio.wantsPlaying { return (tr("live.notListening"), .secondary) }
+        if store.live?.up == false { return (tr("live.unavailable"), .red) }
+        if radio.isPlaying { return (tr("live.live"), .green) }
         let s = Int(now.timeIntervalSince(waitingSince ?? now))
-        if s < 3 { return ("Підключення…", .secondary) }
-        if s < 20 { return ("● Затримка \(s) с", .yellow) }
-        return ("● Немає зв’язку", .red)
+        if s < 3 { return (tr("status.connecting"), .secondary) }
+        if s < 20 { return (tr("live.delay", s), .yellow) }
+        return (tr("live.noConnection"), .red)
     }
 }
 
@@ -199,7 +199,7 @@ private struct NowSection: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!twoChannels && radio.streamURL == nil)
-                .accessibilityLabel(Text(verbatim: playing ? "Стоп" : "Грати"))
+                .accessibilityLabel(Text(LocalizedStringKey(playing ? "stop" : "play")))
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: sourceName)
@@ -208,11 +208,11 @@ private struct NowSection: View {
                         .font(.headline).lineLimit(2)
                     LiveState()
                     if twoChannel.isActive, !twoChannel.musicOn {
-                        Text(verbatim: "Музику вимкнено, голос працює")
+                        Text("now.musicOff")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !TwoChannelPlayer.keepAlive, twoChannel.isActive, !twoChannel.musicAudible {
-                        Text(verbatim: "Музика не грає — у фоні голос не звучатиме, тримайте застосунок відкритим")
+                        Text("now.noBackground")
                             .font(.caption).foregroundStyle(.orange)
                     }
                 }
@@ -225,10 +225,10 @@ private struct NowSection: View {
     private var sourceName: String {
         guard let r = store.radio else { return " " }
         switch r.station.source {
-        case .silence: return "Тиша"
+        case .silence: return tr("source.silence")
         case let .relay(url, name): return name ?? URL(string: url)?.host ?? url
-        case let .playlist(dir, _): return dir.isEmpty ? "Уся бібліотека" : (dir as NSString).lastPathComponent
-        case let .userPlaylist(id): return r.playlists.first { $0.id == id }?.name ?? "Плейлист"
+        case let .playlist(dir, _): return dir.isEmpty ? tr("source.library") : (dir as NSString).lastPathComponent
+        case let .userPlaylist(id): return r.playlists.first { $0.id == id }?.name ?? tr("source.playlist")
         }
     }
 }
@@ -246,48 +246,48 @@ private struct LevelsSection: View {
     var body: some View {
         Section {
             if twoChannel.mode == .twoChannels {
-                deviceLevel("Голос", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
-                deviceLevel("Музика", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
+                deviceLevel("levels.voice", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
+                deviceLevel("levels.music", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
                             on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.setMusicOn($0, "switch") }))
-                Text(verbatim: "Діє лише на цьому телефоні. Пауза на екрані блокування чи навушниках перемикає «Музику».")
+                Text("levels.deviceNote")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                level("Голос", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
-                level("Музика", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in
+                level("levels.voice", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
+                level("levels.music", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in
                     Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })
                 }) { store.setLevels(music: music) }
                 if let on = store.radio?.station.musicOn, store.musicOn ?? on, store.radio?.station.source == .silence {
-                    Text(verbatim: "Оберіть, що грати, у розділі «Під голосом»")
+                    Text("levels.pickSource")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             // the quality applies to /stream only
             if store.radio?.station.listenLoUrl != nil, twoChannel.mode == .stream {
                 Picker(selection: $radio.quality) {
-                    Text(verbatim: radio.quality == .auto ? (radio.playingLight ? "Авто · 64k" : "Авто · 192k") : "Авто").tag(RadioPlayer.Quality.auto)
+                    Text(verbatim: radio.quality == .auto ? (radio.playingLight ? tr("quality.autoLight") : tr("quality.autoMain")) : tr("quality.auto")).tag(RadioPlayer.Quality.auto)
                     Text(verbatim: "192k").tag(RadioPlayer.Quality.high)
                     Text(verbatim: "64k").tag(RadioPlayer.Quality.low)
                 } label: {
-                    Label { Text(verbatim: "Якість потоку") } icon: { Image(systemName: "antenna.radiowaves.left.and.right") }
+                    Label { Text("quality.title") } icon: { Image(systemName: "antenna.radiowaves.left.and.right") }
                 }
             }
             Picker(selection: $twoChannel.mode) {
-                Text(verbatim: "Звичайний потік").tag(PlaybackMode.stream)
-                Text(verbatim: "Два канали").tag(PlaybackMode.twoChannels)
+                Text("mode.stream").tag(PlaybackMode.stream)
+                Text("mode.twoChannels").tag(PlaybackMode.twoChannels)
             } label: {
-                Label { Text(verbatim: "Режим відтворення") } icon: { Image(systemName: "waveform") }
+                Label { Text("mode.title") } icon: { Image(systemName: "waveform") }
             }
             if let on = store.radio?.settings?.waitVoiceReply {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(isOn: Binding(get: { store.waitVoice ?? on }, set: { store.setWaitVoice($0) })) {
-                        Label { Text(verbatim: "Чекати голосову відповідь") } icon: { Image(systemName: "mic.badge.plus") }
+                        Label { Text("wait.title") } icon: { Image(systemName: "mic.badge.plus") }
                     }
-                    Text(verbatim: "Перед питанням сесія чекає до 2 хвилин твоєї відповіді голосом")
+                    Text("wait.hint")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
         } header: {
-            Text(verbatim: "Рівні")
+            Text("levels.header")
         }
         .onReceive(store.$radio) { r in
             guard let r, loadedFor != r.station.id else { return }
@@ -300,11 +300,11 @@ private struct LevelsSection: View {
     /// two-channel mode: the volume on this phone, heard while dragging
     private func deviceLevel(_ title: String, icon: String, value: Binding<Double>, on: Binding<Bool>? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            let label = Label { Text(verbatim: title) } icon: { Image(systemName: icon) }
+            let label = Label { Text(LocalizedStringKey(title)) } icon: { Image(systemName: icon) }
             if let on { Toggle(isOn: on) { label } } else { label }
             Slider(value: value, in: 0...1)
                 .disabled(on?.wrappedValue == false)
-                .accessibilityLabel(Text(verbatim: "Гучність: \(title)"))
+                .accessibilityLabel(Text(verbatim: tr("levels.volume", tr(title))))
             Text(verbatim: "\(Int((value.wrappedValue * 100).rounded()))%")
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
@@ -313,11 +313,11 @@ private struct LevelsSection: View {
     private func level(_ title: String, icon: String, value: Binding<Double>, range: ClosedRange<Double>,
                        on: Binding<Bool>? = nil, save: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            let label = Label { Text(verbatim: title) } icon: { Image(systemName: icon) }
+            let label = Label { Text(LocalizedStringKey(title)) } icon: { Image(systemName: icon) }
             if let on { Toggle(isOn: on) { label } } else { label }
             Slider(value: value, in: range, step: 1) { editing in if !editing { save() } }
                 .disabled(on?.wrappedValue == false)
-            Text(verbatim: String(format: "%+.0f дБ", value.wrappedValue))
+            Text(verbatim: tr("levels.db", value.wrappedValue))
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
     }
@@ -358,7 +358,7 @@ private struct ReplaySection: View {
                     Button { store.replay(count: n) } label: {
                         VStack(spacing: 4) {
                             if store.busy == "n\(n)" { ProgressView() } else { Image(systemName: "arrow.counterclockwise") }
-                            Text(verbatim: n == 1 ? "Останнє" : "Останні \(n)").font(.caption)
+                            Text(verbatim: n == 1 ? tr("replay.last") : tr("replay.lastN", n)).font(.caption)
                         }
                         .frame(maxWidth: .infinity, minHeight: 52)
                     }
@@ -369,7 +369,7 @@ private struct ReplaySection: View {
             .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
             if messages.isEmpty {
-                Text(verbatim: "Повідомлень ще немає").foregroundStyle(.secondary)
+                Text("replay.empty").foregroundStyle(.secondary)
             }
             ForEach(more == nil ? Array(messages.prefix(3)) : messages + (more ?? [])) { m in
               VStack(alignment: .leading, spacing: 10) {
@@ -400,14 +400,14 @@ private struct ReplaySection: View {
             if more == nil {
                 if messages.count > 3 || messages.contains(where: { $0.canReply == true }) {
                     Button { loadMore(skipping: messages) } label: {
-                        HStack { Text(verbatim: "Показати ще"); Spacer(); if loadingMore { ProgressView() } }
+                        HStack { Text("replay.more"); Spacer(); if loadingMore { ProgressView() } }
                     }
                 }
             } else {
-                Button { more = nil } label: { Text(verbatim: "Згорнути") }
+                Button { more = nil } label: { Text("collapse") }
             }
         } header: {
-            Text(verbatim: "Повтор")
+            Text("replay.header")
         }
     }
 
@@ -428,8 +428,16 @@ private struct ReplaySection: View {
 // MARK: - Sources
 
 private enum SourceTab: String, CaseIterable, Identifiable {
-    case playlists = "Плейлисти", folders = "Папки", stations = "Станції", phone = "На телефоні"
+    case playlists, folders, stations, phone
     var id: String { rawValue }
+    var title: LocalizedStringKey {
+        switch self {
+        case .playlists: return "sources.playlists"
+        case .folders: return "sources.folders"
+        case .stations: return "sources.stations"
+        case .phone: return "sources.phone"
+        }
+    }
 }
 
 private struct SourcesSection: View {
@@ -451,7 +459,7 @@ private struct SourcesSection: View {
     var body: some View {
         Section {
             Picker(selection: $tab) {
-                ForEach(SourceTab.allCases) { Text(verbatim: $0.rawValue).tag($0) }
+                ForEach(SourceTab.allCases) { Text($0.title).tag($0) }
             } label: { EmptyView() }
             .pickerStyle(.segmented)
             .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
@@ -461,7 +469,7 @@ private struct SourcesSection: View {
             }
             let items = rows
             if items.isEmpty && tab != .phone {
-                Text(verbatim: "Тут поки порожньо").foregroundStyle(.secondary)
+                Text("sources.empty").foregroundStyle(.secondary)
             }
             ForEach(items) { it in
                 HStack(spacing: 12) {
@@ -480,7 +488,7 @@ private struct SourcesSection: View {
                         }
                         .buttonStyle(.borderless)
                         .foregroundStyle(it.active ? Color.accentColor : Color.secondary)
-                        .accessibilityLabel(Text(verbatim: open ? "Згорнути" : "Розгорнути"))
+                        .accessibilityLabel(Text(LocalizedStringKey(open ? "collapse" : "expand")))
                     } else {
                         Group {
                             if store.busy == it.id { ProgressView() } else { Image(systemName: it.icon) }
@@ -507,7 +515,7 @@ private struct SourcesSection: View {
                 .padding(.leading, CGFloat(it.depth) * 20)
             }
         } header: {
-            Text(verbatim: "Під голосом")
+            Text("sources.header")
         }
         .onReceive(store.$radio) { r in
             guard let r, !tabSet else { return }
@@ -525,11 +533,7 @@ private struct SourcesSection: View {
         }
     }
 
-    private static func tracks(_ n: Int) -> String {
-        let m10 = n % 10, m100 = n % 100
-        let w = m10 == 1 && m100 != 11 ? "трек" : (2...4).contains(m10) && !(12...14).contains(m100) ? "треки" : "треків"
-        return "\(n) \(w)"
-    }
+    private static func tracks(_ n: Int) -> String { tr("tracks.count", n) }
 
     private var rows: [Row] {
         guard let r = store.radio else { return [] }
@@ -544,7 +548,7 @@ private struct SourcesSection: View {
             var dir: String?
             var order = "shuffle"
             if case let .playlist(d, o) = src { dir = d; order = o ?? "shuffle" }
-            let all = Row(id: "dir:", name: "Уся бібліотека", meta: Self.tracks(store.folders?.total ?? 0), icon: "music.note",
+            let all = Row(id: "dir:", name: tr("source.library"), meta: Self.tracks(store.folders?.total ?? 0), icon: "music.note",
                           active: dir == "", source: .playlist(dir: "", order: order))
             let fs = store.folders?.folders ?? []
             let parents = Set(fs.compactMap { f in f.path.contains("/") ? String(f.path[..<f.path.lastIndex(of: "/")!]) : nil })
@@ -595,7 +599,7 @@ private struct PhoneFolders: View {
     @ViewBuilder
     private var content: some View {
         if twoChannel.mode != .twoChannels {
-            Text(verbatim: "Музика з телефону грає лише в режимі «Два канали». Увімкніть його в розділі «Рівні».")
+            Text("phone.needsTwoChannels")
                 .font(.footnote).foregroundStyle(.secondary)
         } else {
             ForEach(library.folders) { f in
@@ -620,18 +624,14 @@ private struct PhoneFolders: View {
                 }
                 .buttonStyle(.borderless)
                 .swipeActions {
-                    Button(role: .destructive) { library.remove(f.id) } label: { Label("Прибрати", systemImage: "trash") }
+                    Button(role: .destructive) { library.remove(f.id) } label: { Label("phone.remove", systemImage: "trash") }
                 }
             }
-            Button { picking = true } label: { Label("Додати папку", systemImage: "folder.badge.plus") }
+            Button { picking = true } label: { Label("phone.add", systemImage: "folder.badge.plus") }
                 .buttonStyle(.borderless)
-            Toggle(isOn: $library.shuffle) { Text(verbatim: "Вперемішку") }
+            Toggle(isOn: $library.shuffle) { Text("phone.shuffle") }
         }
     }
 
-    private static func tracks(_ n: Int) -> String {
-        let m10 = n % 10, m100 = n % 100
-        let w = m10 == 1 && m100 != 11 ? "трек" : (2...4).contains(m10) && !(12...14).contains(m100) ? "треки" : "треків"
-        return "\(n) \(w)"
-    }
+    private static func tracks(_ n: Int) -> String { tr("tracks.count", n) }
 }

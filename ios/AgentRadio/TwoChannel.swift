@@ -128,6 +128,21 @@ final class MusicChannel {
     private var refreshTask: Task<Void, Never>?
     private var statusObserver: AnyCancellable?
     private var endObserver: NSObjectProtocol?
+    private var itemObservers: [NSObjectProtocol] = []
+    private var playingObserver: AnyCancellable?
+    /// the relay (or the first /queue) is not confirmed playing: it is reopened with a growing delay until it plays
+    private var retryNeeded = false
+    private var retryAttempt = 0
+    private var retryTask: Task<Void, Never>?
+    /// true while a retry itself reopens the relay: the backoff goes on instead of starting over
+    private var reopening = false
+    /// bumped by stop(): a /queue answer that was in flight then is dropped
+    private var epoch = 0
+    private let sleep: (TimeInterval) async -> Void
+    /// the item the failure of which was handled already (the status and the notification both report it)
+    private weak var failedItem: AVPlayerItem?
+    static let stallGrace: TimeInterval = 10
+    static let openGrace: TimeInterval = 15
     /// music from folders on the phone: /queue is not read while this is on
     private(set) var isLocal = false
     private var localRelease: (() -> Void)?
@@ -136,11 +151,16 @@ final class MusicChannel {
     private var timeObserver: Any?
     private let resume: ResumeStore
 
-    init(resume: ResumeStore = ResumeStore(), transport: @escaping () -> VoiceTransport?, log: @escaping (String) -> Void) {
+    init(resume: ResumeStore = ResumeStore(), transport: @escaping () -> VoiceTransport?, log: @escaping (String) -> Void,
+         sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
         self.resume = resume
         self.transport = transport
         self.log = log
+        self.sleep = sleep
     }
+
+    /// delay before the next reopen of the relay: PlaybackPolicy.backoff, not under 3 s
+    static func retryDelay(attempt: Int) -> TimeInterval { max(3, PlaybackPolicy.backoff(attempt: attempt)) }
 
     /// something is loaded into the player
     var isPlaying: Bool { player?.currentItem != nil && !yielded }
@@ -156,6 +176,7 @@ final class MusicChannel {
             // a station is live: reopen it at the live edge instead of playing the old buffer
             log("music: switched on, reopening the relay")
             signature = ""
+            retryNeeded = true
             Task {
                 await refresh()
                 // no network for /queue: the item already loaded is better than silence
@@ -164,6 +185,7 @@ final class MusicChannel {
             return
         }
         if on { player?.pause() } else if !yielded { player?.play() }
+        if !on { resumeParkedRetry() }
         let c = MPNowPlayingInfoCenter.default()
         var np = c.nowPlayingInfo ?? [:]
         np[MPNowPlayingInfoPropertyPlaybackRate] = on ? 0.0 : 1.0
@@ -181,9 +203,11 @@ final class MusicChannel {
         } else if case .relay = info {
             log("music: other audio stopped, reopening the relay at the live edge")
             signature = ""
+            retryNeeded = true   // no network right after a call: the failed fetch is retried
             Task { await refresh() }
         } else {
             if !userPaused { player?.play() }
+            resumeParkedRetry()
             log("music: other audio stopped, resumed")
         }
     }
@@ -204,6 +228,8 @@ final class MusicChannel {
         refreshTask?.cancel()
         refreshTask = nil
         generation += 1
+        epoch += 1
+        cancelRetry()
         endLocal()
         teardown()
         releasePlayer()
@@ -228,14 +254,75 @@ final class MusicChannel {
         Task { await refresh() }
     }
 
-    func refresh() async {
-        guard !isLocal else { return }
-        guard let t = transport() else { log("music: queue: not signed in"); return }
+    @discardableResult
+    func refresh() async -> Bool {
+        guard !isLocal else { return false }
+        guard let t = transport() else { log("music: queue: not signed in"); return false }
+        let ep = epoch
         do {
             let q = try await t.queue()
+            // stop() or the phone folder came while it was loading: the answer is stale
+            guard ep == epoch, !isLocal else { return false }
             fetchedAt = Date()
             apply(q)
-        } catch { log("music: queue fetch FAILED \(error)") }
+            return true
+        } catch {
+            log("music: queue fetch FAILED \(error)")
+            guard ep == epoch, !isLocal else { return false }
+            // nothing plays yet or the relay is down: ask again later
+            if retryNeeded || info == nil { retryNeeded = true; scheduleRetry(after: Self.retryDelay(attempt: retryAttempt), counted: true) }
+            return false
+        }
+    }
+
+    // MARK: Retry of the relay
+
+    private func scheduleRetry(after delay: TimeInterval, counted: Bool = false, replace: Bool = true) {
+        guard replace || retryTask == nil else { return }
+        retryTask?.cancel()
+        if counted { retryAttempt += 1 }
+        log("music: retry in \(Int(delay)) s")
+        retryTask = Task { [weak self] in
+            guard let self else { return }
+            await self.sleep(delay)
+            guard !Task.isCancelled else { return }
+            await self.retryFired()
+        }
+    }
+
+    private func retryFired() async {
+        retryTask = nil
+        guard retryNeeded, !isLocal else { return }
+        if yielded || userPaused {
+            // not while another app or the user holds the music; the reopen on release starts the retry again
+            log("music: retry parked (\(yielded ? "other audio" : "paused"))")
+            return
+        }
+        if player?.timeControlStatus == .playing { confirmedPlaying(); return }
+        log("music: reopening")
+        signature = ""   // force a restart even when the queue is unchanged
+        reopening = true
+        await refresh()
+        reopening = false
+    }
+
+    private func resumeParkedRetry() {
+        guard retryNeeded, retryTask == nil, !isLocal else { return }
+        scheduleRetry(after: Self.retryDelay(attempt: retryAttempt), counted: true)
+    }
+
+    private func cancelRetry() {
+        retryNeeded = false
+        retryAttempt = 0
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    /// the player really plays (not only readyToPlay): the retry is over
+    private func confirmedPlaying() {
+        guard retryNeeded else { return }
+        log("music: playing again")
+        cancelRetry()
     }
 
     func apply(_ q: QueueInfo) {
@@ -247,6 +334,7 @@ final class MusicChannel {
         log("music: queue \(q.label)")
         generation += 1
         failStreak = 0
+        if reopening { retryTask?.cancel(); retryTask = nil; retryNeeded = false } else { cancelRetry() }
         signature = q.signature
         info = q
         teardown()
@@ -255,8 +343,11 @@ final class MusicChannel {
             guard let url = URL(string: u) else { log("music: relay url is invalid"); return }
             tracks = []
             onKind?(false)
-            onNote?("Музика напряму: \(url.host ?? "станція")")
+            onNote?(tr("music.relay", url.host ?? tr("music.station")))
             play(url: url, title: url.host ?? "agent-radio", artist: nil, duration: nil)
+            // until it really plays, a silent hang is reopened too
+            retryNeeded = true
+            scheduleRetry(after: Self.openGrace)
         case let .tracks(sh, list):
             guard !list.isEmpty else { applySilence(); return }
             tracks = list
@@ -279,7 +370,7 @@ final class MusicChannel {
         c.nowPlayingInfo = [MPMediaItemPropertyTitle: "agent-radio", MPNowPlayingInfoPropertyPlaybackRate: 0.0]
         c.playbackState = .paused
         onKind?(false)
-        onNote?("Музику вимкнено (тиша)")
+        onNote?(tr("music.off"))
     }
 
     // MARK: Tracks
@@ -325,6 +416,8 @@ final class MusicChannel {
     private func teardown() {
         statusObserver = nil
         if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+        itemObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        itemObservers = []
     }
 
     private func play(url: URL, title: String, artist: String?, duration: Double?) {
@@ -342,10 +435,28 @@ final class MusicChannel {
                 self.itemEnded(item)
             }
         }
+        itemObservers = [
+            NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+                Task { @MainActor in
+                    guard let self, let item else { return }
+                    self.itemFailed(item)
+                }
+            },
+            NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self, weak item] _ in
+                Task { @MainActor in
+                    guard let self, let item else { return }
+                    self.itemStalled(item)
+                }
+            },
+        ]
         if player == nil {
             let p = AVPlayer()
             p.automaticallyWaitsToMinimizeStalling = true
             player = p
+            playingObserver = p.publisher(for: \.timeControlStatus).sink { [weak self] status in
+                guard status == .playing else { return }
+                Task { @MainActor in self?.confirmedPlaying() }
+            }
         }
         if timeObserver == nil, let p = player {
             timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
@@ -366,6 +477,7 @@ final class MusicChannel {
     private func releasePlayer() {
         if let o = timeObserver, let p = player { p.removeTimeObserver(o) }
         timeObserver = nil
+        playingObserver = nil
         player?.pause()
         player = nil
     }
@@ -378,6 +490,7 @@ final class MusicChannel {
         saveProgress()
         isLocal = true
         generation += 1
+        cancelRetry()
         signature = "local"
         info = nil
         teardown()
@@ -398,7 +511,7 @@ final class MusicChannel {
         order = []
         pos = 0
         log("music: phone folder n=\(files.count) \(shuffle ? "shuffle" : "sequential")")
-        guard !tracks.isEmpty else { applySilence(); onNote?("У папці немає аудіо"); return }
+        guard !tracks.isEmpty else { applySilence(); onNote?(tr("music.emptyFolder")); return }
         newPass()
         onKind?(true)
         playCurrent()
@@ -461,7 +574,7 @@ final class MusicChannel {
         guard item === player?.currentItem else { return }
         if tracks.isEmpty {
             log("music: relay stream ended, refetching /queue")
-            restartAfterFailure(relayDelay: 3)
+            relayBroke()
             return
         }
         failStreak = 0
@@ -470,12 +583,13 @@ final class MusicChannel {
     }
 
     private func itemFailed(_ item: AVPlayerItem) {
-        guard item === player?.currentItem else { return }
+        guard item === player?.currentItem, item !== failedItem else { return }
+        failedItem = item
         let code = item.errorLog()?.events.last?.errorStatusCode ?? 0
         let reason = item.error.map { "\(($0 as NSError).domain) \(($0 as NSError).code)" } ?? "?"
         failStreak += 1
         log("music: track FAIL http=\(code) \(reason) streak=\(failStreak)")
-        if tracks.isEmpty { restartAfterFailure(relayDelay: 5); return }
+        if tracks.isEmpty { relayBroke(); return }
         let expired = [401, 403, 410].contains(code)
         let gen = generation
         Task {
@@ -489,14 +603,18 @@ final class MusicChannel {
         }
     }
 
-    private func restartAfterFailure(relayDelay: TimeInterval) {
-        let gen = generation
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(relayDelay * 1_000_000_000))
-            guard gen == generation else { return }
-            signature = ""   // force a restart even when the queue is unchanged
-            await refresh()
-        }
+    /// the relay ended or failed: /queue is read again after a delay, and again while it does not play
+    private func relayBroke() {
+        retryNeeded = true
+        scheduleRetry(after: Self.retryDelay(attempt: retryAttempt), counted: true)
+    }
+
+    /// a relay that stalls gets a few seconds to recover by itself; server tracks and phone files buffer on their own
+    private func itemStalled(_ item: AVPlayerItem) {
+        guard item === player?.currentItem, tracks.isEmpty, case .relay = info else { return }
+        log("music: relay stalled")
+        retryNeeded = true
+        scheduleRetry(after: Self.stallGrace, replace: false)
     }
 }
 
@@ -528,9 +646,14 @@ final class VoiceChannel {
     private var fifo: [VoiceMessage] = []
     /// reasons the voice must stay silent (headphones out, a phone call, another app on the mic): queued messages wait
     private var holds = Set<String>()
+    /// counts holds ever set: a hold that came and went while one message was loading still sends it back to the queue
+    private var holdEpoch = 0
+    /// identifies the running drain, so one that was cancelled cannot clear a newer one
+    private var drainId = 0
     var held: Bool { !holds.isEmpty }
     func hold(_ key: String, _ why: String) {
         guard holds.insert(key).inserted else { return }
+        holdEpoch += 1
         log("voice: queue held (\(why))")
     }
     func release(_ key: String, _ why: String) {
@@ -559,20 +682,22 @@ final class VoiceChannel {
         pollTask = Task { [weak self] in await self?.pollLoop() }
     }
 
-    func stop() {
-        guard pollTask != nil else { return }
+    /// the returned task ends when DELETE voice/device has finished (sign-out waits for it)
+    @discardableResult
+    func stop() -> Task<Void, Never>? {
+        guard pollTask != nil else { return nil }
         pollTask?.cancel()
         pollTask = nil
         drainTask?.cancel()
         drainTask = nil
+        drainId += 1
         fifo = []
         playback.cancel()
         log("voice: two-channel mode OFF")
-        if let t = transport() {
-            let device = deviceId
-            Task { [log] in
-                do { try await t.voiceDeviceGone(device: device); await MainActor.run { log("voice: DELETE device ok") } } catch { await MainActor.run { log("voice: DELETE device FAILED \(error)") } }
-            }
+        guard let t = transport() else { return nil }
+        let device = deviceId
+        return Task { [log] in
+            do { try await t.voiceDeviceGone(device: device); await MainActor.run { log("voice: DELETE device ok") } } catch { await MainActor.run { log("voice: DELETE device FAILED \(error)") } }
         }
     }
 
@@ -633,13 +758,16 @@ final class VoiceChannel {
 
     private func kick() {
         guard drainTask == nil, !fifo.isEmpty else { return }
-        drainTask = Task { [weak self] in await self?.drain() }
+        drainId += 1
+        let id = drainId
+        drainTask = Task { [weak self] in await self?.drain(id) }
     }
 
-    private func drain() async {
+    private func drain(_ id: Int) async {
         while !fifo.isEmpty, !Task.isCancelled, !held {
             let m = fifo.removeFirst()
             var startedSent = false
+            let epoch = holdEpoch
             let ok = await playback.play(m) { [weak self] in
                 guard let self, !startedSent else { return }
                 startedSent = true
@@ -649,11 +777,16 @@ final class VoiceChannel {
             if ok {
                 if !startedSent { report(m.id, "started") }
                 report(m.id, "played")
+            } else if !startedSent, holdEpoch != epoch {
+                // silenced before any sound: the message waits at the front and plays after the release (the loop ends while held)
+                fifo.insert(m, at: 0)
+                log("voice: \(m.id.prefix(8)) back to the queue (held before any sound)")
             } else {
                 report(m.id, "failed")
             }
         }
-        drainTask = nil
+        // a drain cancelled by stop() must not clear a newer one; no await between the loop test and this line, so a kick cannot slip in
+        if id == drainId { drainTask = nil }
     }
 
     // MARK: Reports
@@ -703,6 +836,10 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     private let synth = AVSpeechSynthesizer()
     private var finish: CheckedContinuation<Bool, Never>?
     private var onSpeechStart: (() -> Void)?
+    /// bumped by cancel(): a message that was still loading when it happened makes no sound
+    private var generation = 0
+    /// the clip is being downloaded, no sound yet
+    private(set) var loading = false
 
     init(transport: @escaping () -> VoiceTransport?, log: @escaping (String) -> Void) {
         self.transport = transport
@@ -713,6 +850,9 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
 
     func play(_ m: VoiceMessage, started: @escaping @MainActor () -> Void) async -> Bool {
         var clip: AVAudioPlayer?
+        let gen = generation
+        loading = true
+        defer { if gen == generation { loading = false } }
         if let path = m.audioUrl, let t = transport() {
             do {
                 let data = try await t.voiceAudio(path: path)
@@ -721,6 +861,12 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         } else {
             log("voice: clip \(m.id.prefix(8)) has no audioUrl")
         }
+        // stop(), a hold or a newer cancel() came while the clip was loading: no sound and no duck
+        if Task.isCancelled || gen != generation {
+            log("voice: \(m.id.prefix(8)) cancelled while loading")
+            return false
+        }
+        loading = false
         willSpeak()
         defer { didSpeak() }
         var sent = false
@@ -736,6 +882,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
             }
             audio = nil
             if ok || sent { return ok }
+            if Task.isCancelled || gen != generation { return false }
             log("voice: clip did not start, falling back to on-device speech")
         } else {
             log("voice: FALLBACK on-device speech \(m.id.prefix(8))")
@@ -754,6 +901,8 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     }
 
     func cancel() {
+        generation += 1
+        loading = false
         audio?.stop()
         synth.stopSpeaking(at: .immediate)
         resume(false)

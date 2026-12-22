@@ -62,3 +62,45 @@ struct PlaybackPolicy {
         return min(60, 0.5 * pow(2, Double(n)))
     }
 }
+
+/// The auto rule of the stream quality, as in the web player (docs/stream-quality.md, src/client/lib/stream-quality.ts):
+/// 2 drops within 60 s go light; on the light stream 5 minutes without a drop bring the main one back.
+struct AutoQuality: Equatable {
+    static let troubleCount = 2
+    static let troubleWindow: TimeInterval = 60
+    static let recover: TimeInterval = 300
+
+    private(set) var light = false
+    private var drops: [Date] = []
+    /// the latest drop, also while the main stream plays
+    private(set) var lastDrop: Date?
+
+    /// a drop (the start of a reconnect episode); true when it moves auto to the light stream
+    mutating func registerDrop(at now: Date, canGoLight: Bool) -> Bool {
+        lastDrop = now
+        guard canGoLight, !light else { return false }
+        drops = drops.filter { now.timeIntervalSince($0) < Self.troubleWindow } + [now]
+        guard drops.count >= Self.troubleCount else { return false }
+        light = true
+        drops = []
+        return true
+    }
+
+    /// the light stream was quiet long enough
+    func recoverDue(at now: Date) -> Bool {
+        guard light, let last = lastDrop else { return light }
+        return now.timeIntervalSince(last) >= Self.recover
+    }
+
+    /// how long until the main stream is tried again (at least 1 s)
+    func recoverDelay(at now: Date) -> TimeInterval {
+        guard let last = lastDrop else { return Self.recover }
+        return max(1, Self.recover - now.timeIntervalSince(last))
+    }
+
+    /// back to the main stream (quiet time over, or the quality setting changed)
+    mutating func clear() {
+        light = false
+        drops = []
+    }
+}

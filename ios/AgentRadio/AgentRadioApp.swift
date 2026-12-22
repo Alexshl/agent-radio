@@ -12,6 +12,7 @@ struct AgentRadioApp: App {
     #endif
 
     init() {
+        Keychain.migrateOnce(accounts: [RadioPlayer.keychainAccount, RemoteStore.tokenAccount])
         let player = RadioPlayer()
         _radio = StateObject(wrappedValue: player)
         let store = RemoteStore(player: player)
@@ -39,6 +40,13 @@ struct AgentRadioApp: App {
             if let two, two.mode == .twoChannels { two.start() } else { player?.play() }
         }
         _reply = StateObject(wrappedValue: vr)
+        // sign-out and an expired session: the voice reply, two-channel mode, playback and the stream link end here
+        store.onSignOut = { [weak player, weak two, weak vr] in
+            vr?.abort()
+            two?.stop()
+            player?.clearURL()
+            return two?.departure
+        }
         #if VOICE_PROBE
         let probe = VoiceProbeController(player: player, api: { [weak store] in store?.currentApi })
         _probe = StateObject(wrappedValue: probe)
@@ -48,9 +56,7 @@ struct AgentRadioApp: App {
             while true {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let player, let api = store?.currentApi else { continue }
-                let batch = player.log.takePending()
-                if batch.isEmpty { continue }
-                do { try await api.diag(batch) } catch { player.log.putBack(batch) }
+                await DiagBatch.flush(player.log) { try await api.diag($0) }
             }
         }
     }
