@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router'
 import { del, get, post, put } from '../api/client'
 import { useMe } from '../api/hooks'
 import { usePlayer } from '../components/Player'
-import type { PlaylistSummary, Track } from '../api/types'
+import type { PlaylistSummary, Track, FolderNode } from '../api/types'
 import { useToast } from '../components/Toast'
 import { DropZone, UPLOAD_ACCEPT, UploadList, useFileDrag, useUploader } from '../components/Upload'
 import { ErrorBox, Loading, PageHead, Seg, useErrorToast } from '../components/ui'
@@ -13,13 +13,8 @@ import { S } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { adoptCreatedId, needsDiscardConfirm } from '../lib/playlist-draft'
 import { fmtBytes, fmtDuration, fmtNumber, fmtTotal, fmtWhenInline } from '../lib/format'
+import { useDebounced } from '../lib/use-debounced'
 
-interface FolderNode {
-  path: string
-  name: string
-  depth: number
-  count: number
-}
 interface PlaylistFull {
   id: string
   name: string
@@ -27,15 +22,6 @@ interface PlaylistFull {
   tracks: Track[]
 }
 type View = 'tracks' | 'albums' | 'artists'
-
-function useDebounced<T>(value: T, ms = 250): T {
-  const [v, setV] = useState(value)
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms)
-    return () => clearTimeout(t)
-  }, [value, ms])
-  return v
-}
 
 interface Draft {
   id: string | null

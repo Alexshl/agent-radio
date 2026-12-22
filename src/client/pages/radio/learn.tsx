@@ -1,22 +1,18 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Info } from 'lucide-react'
 import { Link } from 'react-router'
-import { patch } from '../../api/client'
 import type { Radio } from '../../api/types'
 import { Seg, Switch, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { langName } from '../../lib/lang-name'
+import { useSaveSettings } from '../../lib/use-save-settings'
 
 // "Learn a language": a spoken intro before songs of an own playlist, lyrics and translation in the player
 export function LearnCard({ r }: { r: Radio }) {
-  const qc = useQueryClient()
-  const fail = useErrorToast()
+  const _qc = useQueryClient()
+  const _fail = useErrorToast()
   const l = r.learn
-  const save = useMutation({
-    mutationFn: (b: { learnMode?: boolean; learnEvery?: number }) => patch('/app/settings', b),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['radio'] }),
-    onError: fail,
-  })
+  const save = useSaveSettings<{ learnMode?: boolean; learnEvery?: number }>()
   // only turning it on needs a playlist and a model; an enabled mode can always be switched off
   const blocked = !l.mode && (!l.available || !l.configured)
   const every = (['1', '2', '3'] as const).includes(String(l.every) as '1') ? (String(l.every) as '1' | '2' | '3') : '1'

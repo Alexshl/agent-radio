@@ -3,19 +3,12 @@ import { FolderOpen, Music, Radio as RadioIcon } from 'lucide-react'
 import { useId, useState } from 'react'
 import { Link } from 'react-router'
 import { get, post, put } from '../../api/client'
-import type { Radio, Source } from '../../api/types'
+import type { Radio, Source, FolderNode } from '../../api/types'
 import { useToast } from '../../components/Toast'
 import { Seg, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { fmtTotal } from '../../lib/format'
 import { hostOf } from '../../lib/source-info'
-
-interface FolderNode {
-  path: string
-  name: string
-  depth: number
-  count: number
-}
 
 type Tab = 'stations' | 'playlists' | 'url'
 

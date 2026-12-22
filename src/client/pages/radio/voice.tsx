@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Volume2 } from 'lucide-react'
 import { useId } from 'react'
 import { Link } from 'react-router'
-import { get, patch, post } from '../../api/client'
+import { post } from '../../api/client'
 import type { Radio } from '../../api/types'
 import { useToast } from '../../components/Toast'
 import { Switch, useErrorToast } from '../../components/ui'
@@ -10,6 +10,7 @@ import { LANGS, LANG_NAMES, S } from '../../i18n'
 import { fmtRate } from '../../lib/format'
 import { firstVoiceFor, voiceMismatch, voicesForLang } from '../../lib/voice-lang'
 import { LevelSlider, LevelsBlock } from './levels'
+import { useSaveSettings } from '../../lib/use-save-settings'
 
 const PROVIDER_NAME: Record<string, string> = {
   azure: 'Azure',
@@ -42,11 +43,7 @@ export function VoiceCard({ r }: { r: Radio }) {
   const qc = useQueryClient()
   const toast = useToast()
   const fail = useErrorToast()
-  const save = useMutation({
-    mutationFn: (b: Record<string, unknown>) => patch('/app/settings', b),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['radio'] }),
-    onError: fail,
-  })
+  const save = useSaveSettings()
   const test = useMutation({
     mutationFn: () => post<{ status: 'aired' | 'skipped' | 'queued' | 'waiting' }>('/app/test'),
     onSuccess: (res) => {

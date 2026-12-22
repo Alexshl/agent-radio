@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { get, post, put } from '../../api/client'
+import { get, post } from '../../api/client'
 import { ErrorBox, Loading, Switch, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { scanNotice, type ScanKept } from '../../lib/scan-notice'
 import { fmtBytes } from '../../lib/format'
-import type { AdminSettings } from './shared'
+import { type AdminSettings, useSaveAdminSettings } from './shared'
 
 interface LibStatus {
   dir: string
@@ -30,11 +30,7 @@ export function LibTab() {
     onError: fail,
   })
   const st = useQuery({ queryKey: ['admin-settings'], queryFn: () => get<AdminSettings>('/admin/settings') })
-  const setS = useMutation({
-    mutationFn: (b: Partial<AdminSettings>) => put('/admin/settings', b),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-settings'] }),
-    onError: fail,
-  })
+  const setS = useSaveAdminSettings()
   const [quota, setQuota] = useState<string | null>(null)
   if (q.isLoading) return <Loading />
   if (q.isError || !q.data) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />

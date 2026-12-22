@@ -1,13 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { del, get, post, put } from '../../api/client'
-import { usePlayer } from '../../components/Player'
 import { useToast } from '../../components/Toast'
 import { Loading, Seg, Switch, useErrorToast } from '../../components/ui'
 import { LANGS, LANG_NAMES, S } from '../../i18n'
 import type { Lang } from '../../i18n'
 import { fmtBytes, fmtDb } from '../../lib/format'
-import type { LocalData, LocalEngine } from './shared'
+import { type LocalData, type LocalEngine, type TtsTestResult, useTtsTestResult } from './shared'
 
 export function DefaultLevel(p: {
   id: string
@@ -45,8 +44,7 @@ export function DefaultLevel(p: {
 
 function LocalEngineRow({ e }: { e: LocalEngine }) {
   const qc = useQueryClient()
-  const player = usePlayer()
-  const toast = useToast()
+  const showTest = useTtsTestResult()
   const fail = useErrorToast()
   const [voice, setVoice] = useState(e.voices[0]?.key ?? '')
   const refresh = () => {
@@ -59,18 +57,8 @@ function LocalEngineRow({ e }: { e: LocalEngine }) {
     onError: fail,
   })
   const testM = useMutation({
-    mutationFn: () =>
-      post<{ ok: boolean; ms?: number; error?: string; audio?: string; mime?: string }>('/admin/tts/providers/local/test', { voice }),
-    onSuccess: (r) => {
-      if (!r.ok) return toast(`${S.admin.tts.testFail}: ${r.error ?? ''}`, 'danger')
-      toast(S.admin.tts.testOk(r.ms ?? 0))
-      player.start({
-        key: `tts-test:${voice}`,
-        kind: 'voice',
-        src: `data:${r.mime};base64,${r.audio}`,
-        title: S.admin.tts.testSample(e.label),
-      })
-    },
+    mutationFn: () => post<TtsTestResult>('/admin/tts/providers/local/test', { voice }),
+    onSuccess: (r) => showTest(r, { key: `tts-test:${voice}`, title: S.admin.tts.testSample(e.label), announceOk: true }),
     onError: fail,
   })
   const ready = e.status === 'ready'
@@ -165,7 +153,7 @@ interface PiperRow {
 export function PiperCard() {
   const qc = useQueryClient()
   const toast = useToast()
-  const player = usePlayer()
+  const showTest = useTtsTestResult()
   const fail = useErrorToast()
   const [lang, setLang] = useState('uk')
   const q = useQuery({
@@ -194,13 +182,8 @@ export function PiperCard() {
     onError: fail,
   })
   const test = useMutation({
-    mutationFn: (key: string) =>
-      post<{ ok: boolean; error?: string; audio?: string; mime?: string }>('/admin/tts/providers/piper/test', { voice: key }),
-    onSuccess: (r, key) => {
-      if (!r.ok) return toast(`${S.admin.tts.testFail}: ${r.error ?? ''}`, 'danger')
-      if (r.audio)
-        player.start({ key: `tts-test:${key}`, kind: 'voice', src: `data:${r.mime};base64,${r.audio}`, title: S.admin.tts.testSample(key) })
-    },
+    mutationFn: (key: string) => post<TtsTestResult>('/admin/tts/providers/piper/test', { voice: key }),
+    onSuccess: (r, key) => showTest(r, { key: `tts-test:${key}`, title: S.admin.tts.testSample(key) }),
     onError: fail,
   })
   const [other, setOther] = useState('')

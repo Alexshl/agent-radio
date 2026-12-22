@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { get } from '../api/client'
 import type { LearnArchive, LearnSong } from '../api/types'
@@ -10,15 +10,7 @@ import { S } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { fmtWhenInline } from '../lib/format'
 import { langName } from '../lib/lang-name'
-
-function useDebounced<T>(v: T, ms: number): T {
-  const [d, setD] = useState(v)
-  useEffect(() => {
-    const t = setTimeout(() => setD(v), ms)
-    return () => clearTimeout(t)
-  }, [v, ms])
-  return d
-}
+import { useDebounced } from '../lib/use-debounced'
 
 function ArchiveList() {
   const [text, setText] = useState('')

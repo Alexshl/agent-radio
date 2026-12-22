@@ -1,24 +1,17 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { Mic, Music, Speech } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { patch } from '../../api/client'
 import type { Radio } from '../../api/types'
 import { Switch, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { fmtDb } from '../../lib/format'
+import { useSaveSettings } from '../../lib/use-save-settings'
 
 // The Levels block: voice level, music (on/off switch + level) and conversation mode (wait for a voice reply). Shared by the radio page and the remote.
 export function LevelsBlock({ r, idPrefix }: { r: Radio; idPrefix: string }) {
-  const qc = useQueryClient()
-  const fail = useErrorToast()
-  const save = useMutation({
-    mutationFn: (b: Record<string, unknown>) => patch('/app/settings', b),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['radio'] })
-      qc.invalidateQueries({ queryKey: ['live'] })
-    },
-    onError: fail,
-  })
+  const _qc = useQueryClient()
+  const _fail = useErrorToast()
+  const save = useSaveSettings({ alsoLive: true })
   const musicOn = r.station.musicOn
   const icon = { size: 20, 'aria-hidden': true as const, style: { flex: 'none' as const, color: 'var(--brand-primary)' } }
   const hint = { fontSize: 12.5, lineHeight: 1.45, marginTop: 6 }

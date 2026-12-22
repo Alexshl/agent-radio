@@ -5,7 +5,7 @@ import { del, get, post, put } from '../../api/client'
 import { ErrorBox, Loading, Switch, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { fmtDateTime } from '../../lib/format'
-import type { AdminSettings } from './shared'
+import { type AdminSettings, useSaveAdminSettings } from './shared'
 
 interface PresetRow {
   id: string
@@ -48,11 +48,7 @@ export function PresetsTab() {
     onError: fail,
   })
   const remove = useMutation({ mutationFn: (id: string) => del(`/admin/presets/${id}`), onSuccess: refresh, onError: fail })
-  const setS = useMutation({
-    mutationFn: (b: Partial<AdminSettings>) => put('/admin/settings', b),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-settings'] }),
-    onError: fail,
-  })
+  const setS = useSaveAdminSettings()
 
   if (q.isLoading) return <Loading />
   if (q.isError || !q.data) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />

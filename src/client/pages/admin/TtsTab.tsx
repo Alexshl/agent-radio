@@ -1,14 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { del, get, post, put } from '../../api/client'
-import { usePlayer } from '../../components/Player'
-import { useToast } from '../../components/Toast'
 import { ErrorBox, Loading, Switch, useErrorToast } from '../../components/ui'
 import { S } from '../../i18n'
 import { limitOptions } from '../../lib/message-limit'
 import { fmtRate } from '../../lib/format'
 import { DefaultLevel, LocalCard, PiperCard } from './TtsLocal'
-import type { AdminSettings, TtsData } from './shared'
+import { type AdminSettings, type TtsData, type TtsTestResult, useSaveAdminSettings, useTtsTestResult } from './shared'
 
 const PROVIDER_DESC: Record<string, string> = {
   azure: S.admin.tts.descAzure,
@@ -30,8 +28,7 @@ const LANG_TAG: Record<string, string> = {
 
 function ProviderRow({ p, voices }: { p: TtsData['providers'][number]; voices: TtsData['voices'] }) {
   const qc = useQueryClient()
-  const player = usePlayer()
-  const toast = useToast()
+  const showTest = useTtsTestResult()
   const fail = useErrorToast()
   const [open, setOpen] = useState(false)
   const [key, setKey] = useState('')
@@ -51,20 +48,10 @@ function ProviderRow({ p, voices }: { p: TtsData['providers'][number]; voices: T
   const removeM = useMutation({ mutationFn: () => del(`/admin/tts/providers/${p.id}`), onSuccess: refresh, onError: fail })
   const testM = useMutation({
     mutationFn: () =>
-      post<{ ok: boolean; ms?: number; error?: string; audio?: string; mime?: string }>(`/admin/tts/providers/${p.id}/test`, {
+      post<TtsTestResult>(`/admin/tts/providers/${p.id}/test`, {
         voice: voices.find((v) => v.provider === p.id)?.key,
       }),
-    onSuccess: (r) => {
-      if (!r.ok) return toast(`${S.admin.tts.testFail}: ${r.error ?? ''}`, 'danger')
-      toast(S.admin.tts.testOk(r.ms ?? 0))
-      if (r.audio)
-        player.start({
-          key: `tts-test:${p.id}`,
-          kind: 'voice',
-          src: `data:${r.mime};base64,${r.audio}`,
-          title: S.admin.tts.testSample(p.label),
-        })
-    },
+    onSuccess: (r) => showTest(r, { key: `tts-test:${p.id}`, title: S.admin.tts.testSample(p.label), announceOk: true }),
     onError: fail,
   })
   const isPiper = p.id === 'piper'
@@ -173,11 +160,7 @@ export function TtsTab() {
     onSuccess: refresh,
     onError: fail,
   })
-  const setS = useMutation({
-    mutationFn: (b: Partial<AdminSettings>) => put('/admin/settings', b),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-settings'] }),
-    onError: fail,
-  })
+  const setS = useSaveAdminSettings()
   if (q.isLoading) return <Loading />
   if (q.isError || !q.data) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />
   const limit = st.data?.messageLimitPerHour ?? 60
