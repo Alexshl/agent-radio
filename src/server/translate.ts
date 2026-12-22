@@ -2,6 +2,7 @@
 // `user.lang` before the voice. A cheap script check decides first; the model is asked only when the text may be foreign.
 import { z } from 'zod'
 import type { FullDeps } from './deps'
+import { LANG_NAME } from './lang'
 
 export type NeedsTranslation = 'no' | 'yes' | 'maybe'
 
@@ -41,17 +42,6 @@ export function needsTranslation(text: string, targetLang: string): NeedsTransla
 }
 
 const answerSchema = z.object({ lang: z.string().max(20), text: z.string().min(1).max(4000) })
-
-const LANG_NAME: Record<string, string> = {
-  uk: 'Ukrainian',
-  ru: 'Russian',
-  en: 'English',
-  lv: 'Latvian',
-  et: 'Estonian',
-  lt: 'Lithuanian',
-  de: 'German',
-  sv: 'Swedish',
-}
 
 // The text to speak and whether it is a translation (null = the original is spoken). Never throws.
 export async function translateForSpeech(deps: FullDeps, text: string, targetLang: string, userId?: string): Promise<string | null> {

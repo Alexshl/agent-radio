@@ -10,19 +10,10 @@
 //   {{^lyrics}}...{{/lyrics}}  the text is kept only when the song has NO lyrics
 // Sections do not nest.
 
+import { LANG_NAME } from '../lang'
+
 export const MAX_INTRO_CHARS = 900
 export const MAX_PROMPT_CHARS = 8000
-
-export const LANG_NAME: Record<string, string> = {
-  uk: 'Ukrainian',
-  ru: 'Russian',
-  en: 'English',
-  lv: 'Latvian',
-  et: 'Estonian',
-  lt: 'Lithuanian',
-  de: 'German',
-  sv: 'Swedish',
-}
 
 export const PLACEHOLDERS = [
   { name: 'targetLanguage', description: 'English name of the listener language, e.g. Ukrainian' },
