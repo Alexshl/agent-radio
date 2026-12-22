@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Copy, FolderOpen, Info, Mic, Music, Pause, Play, Radio as RadioIcon, Settings2, Speech, Volume2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { get, patch, post, put } from '../api/client'
 import { useLive, useRadio } from '../api/hooks'
@@ -15,6 +15,8 @@ import { ErrorBox, Loading, PageHead, Seg, Switch, copyText, useErrorToast, useR
 import { LANGS, LANG_NAMES, S } from '../i18n'
 import { Shell } from '../layouts/Shell'
 import { langName } from '../lib/lang-name'
+import { messageBadge } from '../lib/message-badge'
+import { type ListenLinks, relinkAction } from '../lib/listen-link'
 import { fmtDb, fmtRate, fmtShortWhen, fmtTime, fmtTotal, fmtWhenInline } from '../lib/format'
 import { firstVoiceFor, voiceMismatch, voicesForLang } from '../lib/voice-lang'
 import { hostOf, liveSource, sourceInfo } from '../lib/source-info'
@@ -28,7 +30,14 @@ interface FolderNode {
 type Tab = 'stations' | 'playlists' | 'url'
 const WHEN = { today: S.common.today, yesterday: S.common.yesterday, never: S.common.never }
 
-const PROVIDER_NAME: Record<string, string> = { azure: 'Azure', piper: S.radio.piperLocal, openai: 'OpenAI', gemini: 'Gemini' }
+const PROVIDER_NAME: Record<string, string> = {
+  azure: 'Azure',
+  piper: S.radio.piperLocal,
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+  local: S.radio.providerLocal,
+  remote: S.radio.providerRemote,
+}
 const LANG_NAME: Record<string, string> = { ...LANG_NAMES, multi: S.radio.voiceMulti }
 
 // "Українська · Mykyta (Piper, high)"
@@ -227,6 +236,8 @@ function LiveBadge({ live, listening }: { live?: Live; listening: boolean }) {
 const BARS = [60, 72, 55, 80, 30, 90, 70, 95, 64, 35, 62, 78, 58, 70].map((h, i) => ({ h, id: `bar-${i}` }))
 
 function SourceCard({ r }: { r: Radio }) {
+  // the page mounts the card twice (desktop and phone layouts): ids must not repeat
+  const uid = useId()
   const setSource = useSetSource()
   const [tab, setTab] = useState<Tab>(() => initialTab(r))
   const src = r.station.source
@@ -323,9 +334,9 @@ function SourceCard({ r }: { r: Radio }) {
         {tab === 'url' && (
           <div className="stack" style={{ gap: 10 }}>
             <div className="field">
-              <label htmlFor="ar-url">{S.radio.urlLabel}</label>
+              <label htmlFor={`${uid}-url`}>{S.radio.urlLabel}</label>
               <input
-                id="ar-url"
+                id={`${uid}-url`}
                 className="inp mono"
                 type="url"
                 placeholder="https://"
@@ -424,23 +435,28 @@ function Messages({ r }: { r: Radio }) {
 }
 
 export function StatusBadge({ m }: { m: { status: string; type: string } }) {
-  if (m.status === 'waiting') return <span className="bdg">{S.history.badges.waiting}</span>
-  if (m.status === 'aired' || m.status === 'onair' || m.status === 'playing')
-    return <span className="bdg t-success">{S.history.badges.aired}</span>
-  if (m.status === 'failed') return <span className="bdg t-danger">{S.history.badges.failed}</span>
-  return <span className="bdg">{m.type === 'audio' ? S.history.badges.audioSkipped : S.history.badges.skipped}</span>
+  const b = messageBadge(m)
+  return <span className={b.tone ? `bdg ${b.tone}` : 'bdg'}>{S.history.badges[b.key]}</span>
 }
 
 function PhoneCard({ r }: { r: Radio }) {
+  const uid = useId()
   const qc = useQueryClient()
   const toast = useToast()
+  const fail = useErrorToast()
+  const player = usePlayer()
   const [shown, setShown] = useState(false)
   const regen = useMutation({
-    mutationFn: () => post('/app/station/regenerate'),
-    onSuccess: () => {
+    mutationFn: () => post<ListenLinks>('/app/station/regenerate'),
+    onSuccess: (links) => {
+      // the old URL is dead now: the player of this page takes the new one
+      const act = relinkAction(player.current, player.playing || player.loading || player.reconnecting, links)
+      if (act.type === 'restart') player.start(act.source)
+      else if (act.type === 'stop') player.stop()
       toast(S.radio.regenerated)
       qc.invalidateQueries({ queryKey: ['radio'] })
     },
+    onError: fail,
   })
   const masked = r.station.listenUrl.replace(/k=.+$/, 'k=•••••••')
   const copy = async () => toast((await copyText(r.station.listenUrl)) ? S.common.copied : S.common.error)
@@ -458,10 +474,10 @@ function PhoneCard({ r }: { r: Radio }) {
           </div>
         </div>
         <div className="field">
-          <label htmlFor="ar-stream">{S.radio.streamLabel}</label>
+          <label htmlFor={`${uid}-stream`}>{S.radio.streamLabel}</label>
           <div className="row" style={{ gap: 8 }}>
             <input
-              id="ar-stream"
+              id={`${uid}-stream`}
               className="inp mono"
               value={shown ? r.station.listenUrl : masked}
               readOnly
@@ -577,6 +593,7 @@ export function LevelSlider({
 }
 
 function VoiceCard({ r }: { r: Radio }) {
+  const uid = useId()
   const qc = useQueryClient()
   const toast = useToast()
   const fail = useErrorToast()
@@ -615,8 +632,13 @@ function VoiceCard({ r }: { r: Radio }) {
           </select>
         </div>
         <div className="field">
-          <label htmlFor="ar-voice">{S.radio.voice}</label>
-          <select id="ar-voice" className="inp" value={s.voice ?? ''} onChange={(e) => save.mutate({ voice: e.target.value || null })}>
+          <label htmlFor={`${uid}-voice`}>{S.radio.voice}</label>
+          <select
+            id={`${uid}-voice`}
+            className="inp"
+            value={s.voice ?? ''}
+            onChange={(e) => save.mutate({ voice: e.target.value || null })}
+          >
             <option value="">
               {S.radio.voiceDefault}
               {defaultVoice ? ` (${defaultVoice.label})` : ''}
@@ -649,7 +671,7 @@ function VoiceCard({ r }: { r: Radio }) {
           {S.radio.pronunciationLink}
         </Link>
         <LevelSlider
-          id="ar-rate"
+          id={`${uid}-rate`}
           label={S.radio.speechRate}
           min={0.8}
           max={1.6}
@@ -677,9 +699,9 @@ function VoiceCard({ r }: { r: Radio }) {
               {S.radio.levelsReset}
             </button>
           </div>
-          <LevelsBlock r={r} idPrefix="ar" />
+          <LevelsBlock r={r} idPrefix={`${uid}-ar`} />
           <LevelSlider
-            id="ar-duck"
+            id={`${uid}-duck`}
             label={S.radio.duckLabel}
             min={-30}
             max={0}
