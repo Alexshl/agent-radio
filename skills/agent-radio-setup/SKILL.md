@@ -68,7 +68,7 @@ If missing, say how: Linux `curl -fsSL https://get.docker.com | sh` (needs sudo,
 
 ## 5. Music
 
-"Which folder holds your music?" (absolute path; mounted read-only; subfolders are scanned; mp3, flac, ogg, m4a, opus, wav). If none, use an empty folder:
+"Which folder holds your music?" (absolute path; read-only for the radio engine, read-write for the app so web uploads work; subfolders are scanned; mp3, flac, ogg, m4a, opus, wav). If none, use an empty folder:
 the radio also relays internet stations and can play silence between messages.
 
 ## 6. First admin

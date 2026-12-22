@@ -126,7 +126,16 @@ describe('backup.sh', () => {
   })
 
   it('rotation keeps the newest N and one per month, touches only its own file names', () => {
-    const stamps = ['20260105-010101', '20260110-010101', '20260120-010101', '20260210-010101', '20260215-010101', '20260310-010101', '20260315-010101', '20260316-010101']
+    const stamps = [
+      '20260105-010101',
+      '20260110-010101',
+      '20260120-010101',
+      '20260210-010101',
+      '20260215-010101',
+      '20260310-010101',
+      '20260315-010101',
+      '20260316-010101',
+    ]
     for (const s of stamps) {
       writeFileSync(join(out, `radio-${s}.db`), 'x')
       writeFileSync(join(out, `data-${s}.tar.gz`), 'x')
@@ -137,8 +146,16 @@ describe('backup.sh', () => {
     const r = run(BACKUP, ['--rotate-only', out], { BACKUP_KEEP_LAST: '2', BACKUP_KEEP_MONTHS: '2' })
     expect(r.code, r.out).toBe(0)
     // newest 2: 0316, 0315; newest of the 2 most recent months: March (0316, kept already) and February (0215)
-    expect(names().filter((n) => /^radio-\d{8}-\d{6}\.db$/.test(n))).toEqual(['radio-20260215-010101.db', 'radio-20260315-010101.db', 'radio-20260316-010101.db'])
-    expect(names().filter((n) => n.startsWith('data-'))).toEqual(['data-20260215-010101.tar.gz', 'data-20260315-010101.tar.gz', 'data-20260316-010101.tar.gz'])
+    expect(names().filter((n) => /^radio-\d{8}-\d{6}\.db$/.test(n))).toEqual([
+      'radio-20260215-010101.db',
+      'radio-20260315-010101.db',
+      'radio-20260316-010101.db',
+    ])
+    expect(names().filter((n) => n.startsWith('data-'))).toEqual([
+      'data-20260215-010101.tar.gz',
+      'data-20260315-010101.tar.gz',
+      'data-20260316-010101.tar.gz',
+    ])
     expect(names()).toEqual(expect.arrayContaining(['radio-notes.db', 'radio-20260105-010101.db.bak', 'photos.tar.gz']))
   })
 })

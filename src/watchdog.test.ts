@@ -193,7 +193,7 @@ describe('watchdog: alert state, flapping, retries', () => {
 
   it('--env-file loads the systemd-style env file (the README command)', () => {
     const file = join(dir, 'watchdog.env')
-    writeFileSync(file, `WATCHDOG_PROJECT=from-file\nWATCHDOG_ALERT_CMD="printf '%s\\n' \"$WATCHDOG_MESSAGE\" >> ${alerts}"\nOTHER=ignored\n`)
+    writeFileSync(file, `WATCHDOG_PROJECT=from-file\nWATCHDOG_ALERT_CMD="printf '%s\\n' "$WATCHDOG_MESSAGE" >> ${alerts}"\nOTHER=ignored\n`)
     const r = pass([], { args: ['--env-file', file, '--test-alert'], env: { WATCHDOG_ALERT_CMD: '' } })
     expect(r.code).toBe(0)
     expect(sent()[0]).toContain('from-file')
@@ -277,8 +277,9 @@ exit 0`,
     real({}, 1_000_100)
     expect(readFileSync(calls, 'utf8')).toContain('host=ssh://tester@remote.invalid')
     real({ NO_TARGET: '1', FAKE_TTS_RC: '0' }, 1_000_200)
-    const lines = readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('host='))
+    const lines = readFileSync(calls, 'utf8')
+      .split('\n')
+      .filter((l) => l.startsWith('host='))
     expect(lines[lines.length - 1]).toMatch(/^host= /)
   })
 })
-

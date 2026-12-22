@@ -91,7 +91,11 @@ function env(extra: Record<string, string> = {}) {
 function deploy(args: string[], extra: Record<string, string> = {}) {
   mkdirSync(join(repo, '.deploy'), { recursive: true })
   writeFileSync(join(repo, '.deploy', `passed-${head()}`), 'ok\n')
-  const r = spawnSync('bash', [...(process.env.DBG ? ['-x'] : []), join(repo, 'scripts/deploy.sh'), ...args], { cwd: repo, env: env(extra), encoding: 'utf8' })
+  const r = spawnSync('bash', [...(process.env.DBG ? ['-x'] : []), join(repo, 'scripts/deploy.sh'), ...args], {
+    cwd: repo,
+    env: env(extra),
+    encoding: 'utf8',
+  })
   return { code: r.status, out: r.stdout + r.stderr }
 }
 const tags = () =>
@@ -137,7 +141,7 @@ describe('deploy.sh prod: rollback images', () => {
     for (const n of ['b', 'c', 'd', 'e']) {
       newCommit(n)
       shas.push(head())
-      expect(deploy(['prod'], { FAKE_IN_USE: 'agent-radio-app:' + shas[0].slice(0, 12) }).code).toBe(0)
+      expect(deploy(['prod'], { FAKE_IN_USE: `agent-radio-app:${shas[0].slice(0, 12)}` }).code).toBe(0)
     }
     const commitTags = tags().filter((t) => /^[0-9a-f]{12}$/.test(t))
     // the three newest (c, d, e), plus the oldest one (a), which a container uses

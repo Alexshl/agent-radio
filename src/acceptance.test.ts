@@ -33,7 +33,10 @@ describe('acceptance.sh refuses production', () => {
   })
 
   it('refuses a compose command of the production project, whatever ACCEPT_PROJECT says', () => {
-    const r = run('http://127.0.0.1:8796', { ACCEPT_PROJECT: 'x-staging', ACCEPT_COMPOSE: 'docker compose -p agent-radio --env-file .env -f compose.yaml' })
+    const r = run('http://127.0.0.1:8796', {
+      ACCEPT_PROJECT: 'x-staging',
+      ACCEPT_COMPOSE: 'docker compose -p agent-radio --env-file .env -f compose.yaml',
+    })
     expect(r.code).toBe(2)
     expect(r.err).toContain('production project')
   })
@@ -49,12 +52,22 @@ describe('acceptance.sh refuses production', () => {
 
   it('refuses a station whose listen URL is https, before it changes anything', async () => {
     server = createServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ up: true, station: { id: 's1', listenUrl: 'https://other.example.net/stream/s1.mp3?k=t' } }))
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ up: true, station: { id: 's1', listenUrl: 'https://other.example.net/stream/s1.mp3?k=t' } }))
     })
     await new Promise<void>((r) => server?.listen(0, '127.0.0.1', r))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const out = await new Promise<{ code: number | null; err: string }>((done) => {
-      const p = spawn('bash', [SCRIPT, base], { env: { PATH: process.env.PATH ?? '', HOME: tmpdir(), ACCEPT_KEY: 'k', ACCEPT_PROJECT: 'x-staging', ACCEPT_PROD_ENV: '/nonexistent' } })
+      const p = spawn('bash', [SCRIPT, base], {
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: tmpdir(),
+          ACCEPT_KEY: 'k',
+          ACCEPT_PROJECT: 'x-staging',
+          ACCEPT_PROD_ENV: '/nonexistent',
+        },
+      })
       let err = ''
       p.stderr.on('data', (d) => {
         err += d
