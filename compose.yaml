@@ -102,6 +102,10 @@ services:
       TTS_LANG: ${TTS_LANG:-uk}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${PORT:-8790}}
       TRUST_PROXY: ${TRUST_PROXY:-}
+      SAY_RATE_PER_MIN: ${SAY_RATE_PER_MIN:-10}
+      SAY_SYNC_WAIT_MS: ${SAY_SYNC_WAIT_MS:-15000}
+      REPLAY_RATE_PER_MIN: ${REPLAY_RATE_PER_MIN:-20}
+      REPLY_RATE_PER_MIN: ${REPLY_RATE_PER_MIN:-20}
       RELAY_HOST: app
       RELAY_PORT: "8792"
       # local neural voices sidecar (profile `local-tts`); an unreachable sidecar only means the voices are not offered
