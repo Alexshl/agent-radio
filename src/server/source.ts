@@ -5,7 +5,8 @@ import { presets } from './db/schema'
 import { HttpError } from './lib/http'
 import { assertPublicUrl } from './lib/safe-fetch'
 import { getSetting } from './lib/settings'
-import { type StationRow, type StationSource, setStationSource } from './stations'
+import { closeOpenPlays } from './learn/plays'
+import { type StationRow, type StationSource, parseSource, setStationSource, withStationLock } from './stations'
 import type { UserRow } from './lib/auth'
 
 // Who may put which relay URL on a station: presets for everybody, other URLs unless the admin switched them off. Admins get no bypass for
@@ -22,7 +23,15 @@ export async function checkSourceAllowed(deps: FullDeps, user: Pick<UserRow, 'ro
 export async function changeSource(deps: FullDeps, user: UserRow, st: StationRow, source: StationSource) {
   await checkSourceAllowed(deps, user, source)
   try {
-    return await setStationSource(deps.db, deps.config, deps.engine, st, source)
+    const before = parseSource(st.source)
+    const next = await setStationSource(deps.db, deps.config, deps.engine, st, source)
+    // learn mode: another playlist (the type stays userplaylist, so the scheduler sees no change) must not play out the songs queued from
+    // the old one. The same playlist saved again keeps its queue.
+    if (user.learnMode && before.type === 'userplaylist' && source.type === 'userplaylist' && before.playlistId !== source.playlistId) {
+      await withStationLock(st.id, () => deps.engine.flushMusic(st.id)).catch(() => {})
+      closeOpenPlays(deps.db, st.id)
+    }
+    return next
   } catch (e) {
     if (e instanceof HttpError) throw e
     console.error('set source failed:', e instanceof Error ? e.message : e)
