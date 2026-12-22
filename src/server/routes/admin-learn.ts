@@ -11,6 +11,7 @@ import { HttpError, badRequest, notFound } from '../lib/http'
 import { getSetting, setSetting } from '../lib/settings'
 import { LlmError } from '../learn/llm'
 import { DEFAULT_PROMPT, PLACEHOLDERS, promptProblem } from '../learn/prompt'
+import { parseJson } from '../lib/json'
 
 const PAGE = 50
 const lang = z.string().trim().min(2).max(10)
@@ -173,13 +174,6 @@ export function learnAdminRoutes(deps: FullDeps) {
     const t = trackOr404(c.req.param('trackId'))
     const l = db.select().from(songLyrics).where(eq(songLyrics.trackId, t.id)).get()
     const notes = db.select().from(songNotes).where(eq(songNotes.trackId, t.id)).all()
-    const json = <T>(s: string | null, d: T): T => {
-      try {
-        return s ? (JSON.parse(s) as T) : d
-      } catch {
-        return d
-      }
-    }
     return c.json({
       trackId: t.id,
       artist: t.artist,
@@ -191,8 +185,8 @@ export function learnAdminRoutes(deps: FullDeps) {
         lang: n.lang,
         summary: n.summary,
         introText: n.introText,
-        hooks: json<string[]>(n.hooks, []),
-        pairs: json<{ src: string; tr: string }[] | null>(n.pairs, null),
+        hooks: parseJson<string[]>(n.hooks, []),
+        pairs: parseJson<{ src: string; tr: string }[] | null>(n.pairs, null),
         model: n.model,
         tokensIn: n.tokensIn,
         tokensOut: n.tokensOut,
