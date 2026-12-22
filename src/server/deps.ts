@@ -12,7 +12,7 @@ import { LlmService } from './learn/llm'
 import { SongPreparer } from './learn/prepare'
 import { ConcurrencyGate, RateLimiter } from './lib/rate-limit'
 import { SecretStore, getAppSecret } from './lib/secrets'
-import { UserLock } from './lib/user-lock'
+import { SayQueue, UserLock } from './lib/user-lock'
 import { type Resolver, type Transport, defaultResolver, nodeTransport } from './lib/safe-fetch'
 import { type PresetProbe, ffmpegProbe } from './presets-health'
 import { FfmpegMedia, type MediaTools } from './media'
@@ -50,8 +50,12 @@ export interface Deps {
   // replays from the history and voice replies, per user (REPLAY_RATE_PER_MIN / REPLY_RATE_PER_MIN, 20 each)
   replayLimiter?: RateLimiter
   replyLimiter?: RateLimiter
-  // one spoken message / uploaded file in flight per user
+  // one audio file (play) / replay in flight per user
   userLock?: UserLock
+  // one library upload in flight per user (never blocks speech)
+  uploadLock?: UserLock
+  // spoken messages of a user wait for each other in arrival order
+  sayQueue?: SayQueue
   // recent-listener grace (lastListenerSeenAt) and the confirmation of what was pushed to the engine
   listeners?: ListenerTracker
   // two-channel mode: devices that play the music themselves and fetch voice messages by a long poll
@@ -101,6 +105,8 @@ export function withDefaults(d: Deps): FullDeps {
     replayLimiter: d.replayLimiter ?? new RateLimiter(d.config.replayRatePerMin),
     replyLimiter: d.replyLimiter ?? new RateLimiter(d.config.replyRatePerMin),
     userLock: d.userLock ?? new UserLock(),
+    uploadLock: d.uploadLock ?? new UserLock(),
+    sayQueue: d.sayQueue ?? new SayQueue(),
     presetProbe: d.presetProbe ?? ffmpegProbe(d.config.ffmpegBin, undefined, { resolver: d.resolver, transport: d.transport }),
     stt: d.stt ?? createStt(d.config, d.fetchImpl),
   }

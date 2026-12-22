@@ -90,9 +90,12 @@ export async function airMessage(
     emitLive(user.id, 'messages')
     return { id: base.id, status: 'skipped', listeners }
   }
-  const release = deps.userLock.acquire(user.id)
+  // the user's earlier messages go first (a full queue: 429); the wait for them counts into the sayWaitMs wait like a slow voice
+  const turn = deps.sayQueue.enter(user.id)
+  const release = turn.release
   // translation (a text in another language than the user's) then the voice; both count into the sayWaitMs wait
   const synth = (async () => {
+    await turn.ready
     const translated = user.translateMessages ? await translateForSpeech(deps, text, user.lang) : null
     const clip = await tts.makeClip({
       text: spokenText(user, session, translated ?? text),
@@ -104,6 +107,8 @@ export async function airMessage(
     })
     return { clip, spoken: translated }
   })()
+  // a failed synthesis hands the turn on at once (otherwise it is released after the delivery)
+  synth.catch(release)
   let timer: ReturnType<typeof setTimeout> | undefined
   const slow = new Promise<'slow'>((resolve) => {
     timer = setTimeout(() => resolve('slow'), config.sayWaitMs)

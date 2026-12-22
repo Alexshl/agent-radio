@@ -464,7 +464,7 @@ export function appRoutes(deps: FullDeps) {
     const declared = Number(c.req.header('content-length') ?? 0)
     if (declared > 0) assertQuota(deps, user, declared)
     // one upload / conversion per user at a time
-    const release = deps.userLock.acquire(user.id)
+    const release = deps.uploadLock.acquire(user.id)
     try {
       const up = await receiveUpload(c.req.raw, join(config.musicDir, INCOMING_DIR), UPLOAD_MAX_MB * 1024 * 1024, UPLOAD_EXT)
       return c.json({ track: await ingestFile(deps, user, up.file, up.filename) }, 201)
