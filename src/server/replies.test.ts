@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { closeStale } from './delivery'
 import { cleanup } from './retention'
 import { createStt } from './stt'
 import { addUser, login, setup, userWithKey } from './test-utils'
@@ -124,6 +125,32 @@ describe('voice reply from the browser', () => {
     expect(stt.transcribe).toHaveBeenCalledTimes(2)
     // a good reply cannot be retried
     expect((await t.req(`/api/app/replies/${first.id}/retry`, { method: 'POST', cookie })).status).toBe(409)
+  })
+
+  it('a reply that was being transcribed when the app restarted becomes failed: retry and delete work again', async () => {
+    const { t, token, user, cookie } = await ready()
+    const id = await say(t, token)
+    const audio = join(t.config.dataDir, 'replies', 'stuck.webm')
+    mkdirSync(join(t.config.dataDir, 'replies'), { recursive: true })
+    writeFileSync(audio, 'voice-bytes')
+    const row = (rid: string, status: string) =>
+      t.db.$client
+        .prepare(
+          'insert into replies (id, user_id, message_id, claude_session, audio_path, status, created_at) values (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(rid, user.id, id, SID, audio, status, new Date().toISOString())
+    row('stuck', 'transcribing')
+    row('stuck2', 'transcribing')
+    row('fine', 'draft')
+    // still transcribing: nothing can be done with it
+    expect((await t.req('/api/app/replies/stuck/retry', { method: 'POST', cookie })).status).toBe(409)
+    expect((await t.req('/api/app/replies/stuck2', { method: 'DELETE', cookie })).status).toBe(409)
+    closeStale(t.db)
+    const statusOf = (rid: string) =>
+      (t.db.$client.prepare('select status from replies where id = ?').get(rid) as { status: string }).status
+    expect([statusOf('stuck'), statusOf('stuck2'), statusOf('fine')]).toEqual(['failed', 'failed', 'draft'])
+    expect(await (await t.req('/api/app/replies/stuck/retry', { method: 'POST', cookie })).json()).toMatchObject({ status: 'draft' })
+    expect((await t.req('/api/app/replies/stuck2', { method: 'DELETE', cookie })).status).toBe(200)
   })
 
   it('an empty transcript counts as a failure', async () => {

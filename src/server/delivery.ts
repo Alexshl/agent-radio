@@ -12,7 +12,7 @@
 import { basename, join } from 'node:path'
 import { and, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { Db } from './db/client'
-import { messages, stations } from './db/schema'
+import { messages, replies, stations } from './db/schema'
 import type { FullDeps } from './deps'
 import type { EngineMsgState } from './engine/client'
 import { emitLive } from './live'
@@ -271,7 +271,9 @@ export class Delivery {
     // a file that is itself only queued (or unknown to the engine) is no proof that something plays
     const idle = (id: string) => id === m.id || (open.some((o) => o.id === id) && states.get(id)?.state !== 'playing')
     if (this.deps.airing.current(stationId, idle)) return true
-    return open.some((o) => o.id !== m.id && o.route !== 'device' && states.get(o.id)?.state === 'playing' && this.stationOf(o) === stationId)
+    return open.some(
+      (o) => o.id !== m.id && o.route !== 'device' && states.get(o.id)?.state === 'playing' && this.stationOf(o) === stationId,
+    )
   }
 
   private async run() {
@@ -366,7 +368,12 @@ export class Delivery {
   }
 }
 
-// the app was restarted: messages still waiting for a slow voice will never be synthesized
+// the app was restarted: messages still waiting for a slow voice will never be synthesized, and a voice reply that was being transcribed
+// is not any more (failed: the owner can retry it or delete it)
 export function closeStale(db: Db) {
   db.update(messages).set({ status: 'failed', reason: 'app_restarted' }).where(eq(messages.status, 'queued')).run()
+  db.update(replies)
+    .set({ status: 'failed', error: 'The app was restarted during transcription' })
+    .where(eq(replies.status, 'transcribing'))
+    .run()
 }
