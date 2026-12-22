@@ -1,6 +1,8 @@
+import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { Config } from '../config'
 import type { Db } from '../db/client'
+import { users } from '../db/schema'
 import { safeEqual } from '../lib/api-keys'
 import { MOUNT_LO } from '../icecast'
 import { HttpError, notFound } from '../lib/http'
@@ -19,6 +21,8 @@ export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = f
     const k = c.req.query('k') ?? ''
     // unknown station and wrong token look the same
     if (!st || !safeEqual(st.listenToken, k)) throw notFound()
+    // the station of a disabled user is closed
+    if (db.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, st.userId)).get()?.disabledAt) throw notFound()
 
     if (ext === '.m3u') {
       const body = `#EXTM3U\n#EXTINF:-1,agent-radio\n${config.publicUrl}/stream/${id}.mp3?k=${encodeURIComponent(st.listenToken)}\n`

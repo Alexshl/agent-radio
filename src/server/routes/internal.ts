@@ -1,12 +1,13 @@
 // Internal endpoints for the front proxy (Caddy) and the watchdog. They are never reachable from outside: the front answers 404 for /internal/*
 // and the app port is not published (see compose.yaml, deploy/Caddyfile).
 import { rmSync } from 'node:fs'
+import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { FullDeps } from '../deps'
 import { LLM_LABEL } from '../learn/llm'
 import { safeEqual } from '../lib/api-keys'
 import { STATION_ID, stationById } from '../stations'
-import { stations } from '../db/schema'
+import { stations, users } from '../db/schema'
 
 // the main stream (/stream/<id>.mp3) and the light one (/stream/<id>-lo.aac), same token
 const STREAM_PATH = /^\/stream\/([a-z0-9]+)(?:-lo\.aac|\.mp3)$/
@@ -29,6 +30,9 @@ export function internalRoutes(deps: FullDeps) {
     if (!id || !STATION_ID.test(id)) return c.body(null, 404)
     const st = stationById(db, id)
     if (!st || !safeEqual(st.listenToken, url.searchParams.get('k') ?? '')) return c.body(null, 404)
+    // the station of a disabled user is closed (a disabled user cannot hear the stream by a link they already have)
+    const owner = db.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, st.userId)).get()
+    if (!owner || owner.disabledAt) return c.body(null, 404)
     return c.body(null, 200)
   })
 

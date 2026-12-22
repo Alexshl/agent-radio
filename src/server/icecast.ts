@@ -10,6 +10,8 @@ export interface IcecastApi {
   title?(stationId: string): Promise<string | null>
   // closes ghost connections of a mount (older connections of a player that reconnected); returns how many were killed
   reapGhosts?(stationId: string): Promise<number>
+  // closes every listener connection of both mounts of a station (the listen link was rotated or the user was disabled); returns how many were killed
+  killListeners?(stationId: string): Promise<number>
 }
 
 interface IcecastSource {
@@ -111,6 +113,28 @@ export class IcecastStats implements IcecastApi {
         if (res.ok) killed++
       } catch {
         // the next sweep tries again
+      }
+    }
+    return killed
+  }
+
+  // Kills every connection on both mounts of a station. Best effort: icecast not reachable or no admin credentials -> 0.
+  // (The watchdog's probe is cut too when it happens to be connected; it only reconnects at its next run.)
+  async killListeners(stationId: string): Promise<number> {
+    const mounts = [`/${stationId}`, `/${stationId}${MOUNT_LO}`]
+    const lists = await Promise.all(mounts.map((mount) => this.clients(mount)))
+    let killed = 0
+    for (const [i, list] of lists.entries()) {
+      for (const c of list ?? []) {
+        try {
+          const res = await this.fetchImpl(`${this.baseUrl}/admin/killclient?mount=${mounts[i]}&id=${encodeURIComponent(c.id)}`, {
+            headers: { Authorization: this.auth() },
+            signal: AbortSignal.timeout(5_000),
+          })
+          if (res.ok) killed++
+        } catch {
+          // the listener is gone or icecast is busy: nothing more to do
+        }
       }
     }
     return killed

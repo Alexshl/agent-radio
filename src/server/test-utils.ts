@@ -17,7 +17,7 @@ import type { PresetProbe } from './presets-health'
 import type { Stt } from './stt'
 import { TtsRegistry } from './tts'
 import { hashPassword } from './lib/password'
-import { RateLimiter } from './lib/rate-limit'
+import { type ConcurrencyGate, RateLimiter } from './lib/rate-limit'
 import { Library } from './library'
 import type { MediaTools } from './media'
 import { createUser } from './stations'
@@ -47,6 +47,10 @@ export function setup(
     listeners?: number | null
     env?: Record<string, string>
     authLimit?: number
+    loginIpLimit?: number
+    loginEmailLimit?: number
+    passwordLimit?: number
+    passwordGate?: ConcurrencyGate
     transport?: Transport
     presetProbe?: PresetProbe
     stt?: Stt
@@ -87,7 +91,12 @@ export function setup(
     msgStates: vi.fn(async (): Promise<EngineMsgState[]> => []),
   } satisfies EngineApi
   const state = { listeners: opts.listeners === undefined ? 1 : opts.listeners }
-  const icecast: IcecastApi = { listeners: vi.fn(async () => state.listeners), isUp: async () => true, title: async () => 'ICY title' }
+  const icecast: IcecastApi = {
+    listeners: vi.fn(async () => state.listeners),
+    isUp: async () => true,
+    title: async () => 'ICY title',
+    killListeners: vi.fn(async (_id: string) => 0),
+  }
   const makeClip = vi.fn(async () => {
     mkdirSync(join(config.sharedDir, 'clips'), { recursive: true })
     const f = join(config.sharedDir, 'clips', `clip-${Math.random().toString(36).slice(2)}.mp3`)
@@ -121,6 +130,10 @@ export function setup(
     tts: { makeClip },
     limiter: new RateLimiter(100),
     authLimiter: new RateLimiter(opts.authLimit ?? 10, 15 * 60_000),
+    loginIpLimiter: opts.loginIpLimit ? new RateLimiter(opts.loginIpLimit, 15 * 60_000) : undefined,
+    loginEmailLimiter: opts.loginEmailLimit ? new RateLimiter(opts.loginEmailLimit, 15 * 60_000) : undefined,
+    passwordLimiter: opts.passwordLimit ? new RateLimiter(opts.passwordLimit, 15 * 60_000) : undefined,
+    passwordGate: opts.passwordGate,
     media,
     library,
     registry,
@@ -132,12 +145,14 @@ export function setup(
   }
   const full = withDefaults(deps)
   const app = createApp(full)
-  const req = (path: string, init: RequestInit & { cookie?: string; json?: unknown; origin?: string | null } = {}) => {
+  const req = (path: string, init: RequestInit & { cookie?: string; json?: unknown; origin?: string | null; peer?: string } = {}) => {
     const headers = new Headers(init.headers)
     if (init.cookie) headers.set('Cookie', init.cookie)
     if (init.json !== undefined) headers.set('Content-Type', 'application/json')
     if (init.origin !== null && (init.method ?? 'GET') !== 'GET') headers.set('Origin', init.origin ?? ORIGIN)
-    return app.request(`${ORIGIN}${path}`, { ...init, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body })
+    // `peer`: the socket address of the caller (what the node server puts into the env)
+    const env = init.peer ? { incoming: { socket: { remoteAddress: init.peer } } } : undefined
+    return app.request(`${ORIGIN}${path}`, { ...init, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body }, env)
   }
   return {
     app,

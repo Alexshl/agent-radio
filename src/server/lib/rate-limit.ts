@@ -29,3 +29,37 @@ export class RateLimiter {
     for (const [k, h] of this.hits) if (t - h.windowStart >= this.windowMs) this.hits.delete(k)
   }
 }
+
+// At most `max` jobs run at once, up to `queue` more wait; anything beyond that is refused with 429 + Retry-After.
+// Used for the password hash checks: they run in the shared thread pool, a flood of logins must not starve the rest of the server.
+export class ConcurrencyGate {
+  private running = 0
+  private waiting: Array<() => void> = []
+
+  constructor(
+    private max: number,
+    private queue: number,
+    private retryAfterSec = 2,
+  ) {}
+
+  async run<T>(job: () => Promise<T>): Promise<T> {
+    if (this.running >= this.max) {
+      if (this.waiting.length >= this.queue) {
+        throw new HttpError(429, 'rate_limited', 'Too many requests, please try again in a moment', {
+          'Retry-After': String(this.retryAfterSec),
+        })
+      }
+      await new Promise<void>((resolve) => this.waiting.push(resolve))
+    } else {
+      this.running++
+    }
+    try {
+      return await job()
+    } finally {
+      // hand the slot to the next waiting job (the count stays), or free it
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.running--
+    }
+  }
+}

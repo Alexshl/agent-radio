@@ -4,8 +4,8 @@ import { spawn } from 'node:child_process'
 import { eq } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { presets } from './db/schema'
+import { type Resolver, type Transport, safeGet } from './lib/safe-fetch'
 
-export const CHECK_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20'
 export const CHECK_TIMEOUT_MS = 20_000
 export const SILENCE_DB = -50
 export const HIDE_AFTER_FAILS = 2
@@ -13,43 +13,66 @@ export const HIDE_AFTER_FAILS = 2
 // runs ffmpeg for one URL and returns its stderr (what volumedetect prints); throws when ffmpeg fails or times out
 export type PresetProbe = (url: string) => Promise<string>
 
-export function ffmpegProbe(ffmpegBin = 'ffmpeg', timeoutMs = CHECK_TIMEOUT_MS): PresetProbe {
-  return (url) =>
-    new Promise((resolve, reject) => {
+// ffmpeg never opens the URL itself: the app fetches it with the SSRF-safe client (public addresses only, redirects checked hop by hop,
+// like a user relay) and feeds the bytes to ffmpeg's stdin. The protocol whitelist is `pipe`, so a playlist inside the stream cannot
+// make ffmpeg open a file or another address either.
+export function ffmpegProbe(
+  ffmpegBin = 'ffmpeg',
+  timeoutMs = CHECK_TIMEOUT_MS,
+  net: { resolver?: Resolver; transport?: Transport } = {},
+): PresetProbe {
+  return async (url) => {
+    const started = Date.now()
+    const res = await safeGet(url, { resolver: net.resolver, transport: net.transport, timeoutMs: Math.min(10_000, timeoutMs) })
+    if (res.status < 200 || res.status >= 300) {
+      res.destroy()
+      throw new Error(`stream answered ${res.status}`)
+    }
+    return new Promise<string>((resolve, reject) => {
       const args = [
         '-nostdin',
         '-hide_banner',
-        '-user_agent',
-        CHECK_USER_AGENT,
+        '-protocol_whitelist',
+        'pipe',
         '-t',
         '5',
         '-i',
-        url,
+        'pipe:0',
         '-af',
         'volumedetect',
         '-f',
         'null',
         '-',
       ]
-      const child = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+      const child = spawn(ffmpegBin, args, { stdio: ['pipe', 'ignore', 'pipe'] })
       let err = ''
       child.stderr.on('data', (d) => {
         err = (err + d.toString()).slice(-20_000)
       })
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        reject(new Error('timeout'))
-      }, timeoutMs)
+      // ffmpeg stops reading after 5 s of audio: a broken pipe is expected, not an error
+      child.stdin.on('error', () => {})
+      res.body.on('error', () => child.stdin.end())
+      res.body.pipe(child.stdin)
+      const timer = setTimeout(
+        () => {
+          child.kill('SIGKILL')
+          reject(new Error('timeout'))
+        },
+        Math.max(1_000, timeoutMs - (Date.now() - started)),
+      )
       child.on('error', (e) => {
         clearTimeout(timer)
+        res.destroy()
         reject(e)
       })
       child.on('close', (code) => {
         clearTimeout(timer)
+        res.destroy()
         if (code === 0) resolve(err)
         else reject(new Error(`ffmpeg exited with ${code}`))
       })
     })
+  }
 }
 
 // the max_volume (dB) that volumedetect reported, null when there is none

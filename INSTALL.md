@@ -35,7 +35,7 @@ A separate client (`agent-radio` command + a Claude skill) is installed on every
    `docker compose up -d` again.
 8. **First API key:** `docker compose exec app npm run cli -- create-key <admin email> "<computer name>"` prints the key once. Do not store it anywhere
    except the client config.
-9. **Client on this machine:** `AGENT_RADIO_KEY=<key> curl -fsSL $PUBLIC_URL/client/install.sh | sh` (or run the script and paste the key at the prompt).
+9. **Client on this machine:** `curl -fsSL $PUBLIC_URL/client/install.sh | AGENT_RADIO_KEY=<key> sh` (the variable stands before `sh`, not before `curl`; or run the script and paste the key at the prompt).
    It installs `agent-radio` to `~/.local/bin` and the skill to `~/.claude/skills/agent-radio/`.
 10. **Listen link:** `docker compose exec app npm run cli -- show <admin email>` prints the personal stream link (or use the web UI, "Слушать на телефоне").
     Show a QR code in the terminal when `qrencode` exists: `qrencode -t ansiutf8 "<link>"`. Recommend VLC (iOS / Android) for the phone: it keeps playing with

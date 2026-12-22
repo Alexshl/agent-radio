@@ -13,6 +13,7 @@ import {
   csrfGuard,
   dropUserSessions,
   endSession,
+  ipBucket,
   isSecureRequest,
   requireSession,
   startSession,
@@ -64,7 +65,7 @@ const sweepAppCodes = () => {
 const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
 export function authRoutes(deps: FullDeps) {
-  const { db, config, authLimiter } = deps
+  const { db, config, authLimiter, loginIpLimiter, loginEmailLimiter, passwordLimiter, passwordGate } = deps
   const r = new Hono<AppEnv>()
   r.use('*', csrfGuard(config))
 
@@ -72,11 +73,15 @@ export function authRoutes(deps: FullDeps) {
     const body = loginBody.safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body', 'Expected {email, password}')
     const { email, password } = body.data
-    authLimiter.check(`${clientIp(c, config)}|${email.toLowerCase()}`)
+    const ip = clientIp(c, config)
+    const emailKey = email.toLowerCase()
+    loginIpLimiter.check(ipBucket(ip))
+    authLimiter.check(`${ip}|${emailKey}`)
+    loginEmailLimiter.check(emailKey)
     const user = findUserByEmail(db, email)
     let ok = false
-    if (user?.passwordHash) ok = await verifyPassword(password, user.passwordHash)
-    else await spendPasswordCheck(password)
+    if (user?.passwordHash) ok = await passwordGate.run(() => verifyPassword(password, user.passwordHash as string))
+    else await passwordGate.run(() => spendPasswordCheck(password))
     if (!user || !ok || user.disabledAt) throw new HttpError(401, 'invalid_credentials', 'Wrong email or password')
     await startSession(db, config, c, user.id)
     return c.json({ user: publicUser(user) })
@@ -227,12 +232,15 @@ export function authRoutes(deps: FullDeps) {
     const body = z.object({ current: z.string().max(500), password: z.string().max(500) }).safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body')
     const u = c.get('user')
-    if (!u.passwordHash || !(await verifyPassword(body.data.current, u.passwordHash)))
+    // a stolen session must not be able to guess the current password
+    passwordLimiter.check(u.id)
+    const stored = u.passwordHash
+    if (!stored || !(await passwordGate.run(() => verifyPassword(body.data.current, stored))))
       throw new HttpError(401, 'invalid_credentials', 'Wrong password')
     const problem = checkPasswordPolicy(body.data.password)
     if (problem) throw badRequest(problem, 'Password must be at least 12 characters')
     db.update(users)
-      .set({ passwordHash: await hashPassword(body.data.password) })
+      .set({ passwordHash: await passwordGate.run(() => hashPassword(body.data.password)) })
       .where(eq(users.id, u.id))
       .run()
     dropUserSessions(db, u.id)

@@ -2,6 +2,7 @@
 import { and, eq, lt } from 'drizzle-orm'
 import type { Context, MiddlewareHandler } from 'hono'
 import { getConnInfo } from '@hono/node-server/conninfo'
+import ipaddr from 'ipaddr.js'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import type { Config } from '../config'
 import type { Db } from '../db/client'
@@ -131,15 +132,52 @@ export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next()
 }
 
-// The caller's address for rate limits: the proxy headers only when TRUST_PROXY is on (behind a tunnel), else the socket address.
+// An address of the machine itself or of a private network (the front container reaches the app from one).
+function isInternalAddress(address: string): boolean {
+  try {
+    let ip = ipaddr.parse(address)
+    if (ip.kind() === 'ipv6' && (ip as ipaddr.IPv6).isIPv4MappedAddress()) ip = (ip as ipaddr.IPv6).toIPv4Address()
+    return ['loopback', 'private', 'linkLocal', 'uniqueLocal'].includes(ip.range())
+  } catch {
+    return false
+  }
+}
+
+// The caller's address for rate limits.
+//  - TRUST_PROXY on (behind a tunnel): cf-connecting-ip / x-forwarded-for. Whoever can reach the app port directly can forge them.
+//  - TRUST_PROXY off: the front (Caddy) sets X-Real-IP to the address it saw and overwrites any value of the client; it is believed
+//    only when the socket peer is a loopback / private address (the front container). A client on the internet cannot send it through.
+//  - else the socket address.
 export function clientIp(c: Context, config: Pick<Config, 'trustProxy'>): string {
   if (config.trustProxy) {
     const h = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
     if (h) return h
   }
+  let peer = ''
   try {
-    return getConnInfo(c).remote.address || 'unknown'
+    peer = getConnInfo(c).remote.address || ''
   } catch {
-    return 'unknown'
+    // no socket (tests, a request built by hand)
+  }
+  if (!config.trustProxy && peer && isInternalAddress(peer)) {
+    const real = c.req.header('x-real-ip')?.trim()
+    if (real && ipaddr.isValid(real)) return real
+  }
+  return peer || 'unknown'
+}
+
+// The key of an address for a per-address limit: an IPv6 client owns a whole /64, so it is counted as one.
+export function ipBucket(address: string): string {
+  try {
+    const ip = ipaddr.parse(address)
+    if (ip.kind() === 'ipv4') return ip.toString()
+    const v6 = ip as ipaddr.IPv6
+    if (v6.isIPv4MappedAddress()) return v6.toIPv4Address().toString()
+    return `${v6.parts
+      .slice(0, 4)
+      .map((p) => p.toString(16))
+      .join(':')}::/64`
+  } catch {
+    return address
   }
 }

@@ -12,12 +12,15 @@ INPUT="$(cat)"
 command -v agent-radio >/dev/null 2>&1 || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
+# no `timeout` command here (macOS has none): the time limit is the CLI's own, AGENT_RADIO_TIMEOUT (seconds, curl -m).
+# A hanging server costs about 2 s for the status and about 2 s for a quick inbox look; any failure ends quietly.
+STATUS=""
+
 # the summary guard (stop / question only): prints a hook JSON when the session must send a spoken summary first
 summary_guard() {
-  STATUS="$(timeout 4 agent-radio status 2>/dev/null)" || return 0
   printf '%s\n' "$STATUS" | grep -q '^listening: yes' || return 0
   LANG_CODE="$(printf '%s\n' "$STATUS" | sed -n 's/^language: //p' | head -1)"
-  AR_MODE="$MODE" AR_LANG="${LANG_CODE:-uk}" AR_INPUT="$INPUT" python3 - <<'EOF'
+  AR_MODE="$MODE" AR_LANG="${LANG_CODE:-uk}" AR_INPUT="$INPUT" python3 -I - <<'EOF'
 import json, os, re, sys
 
 RADIO_CALL = re.compile(r"(^|[;&|(]\s*|\n\s*)(\w+=(\"[^\"]*\"|'[^']*'|\S+)\s+)*agent-radio\s+(say|play)\b")
@@ -187,13 +190,12 @@ EOF
 #   post / prompt / stop: a quick look, the reply goes in as additional context (stop: blocks the stop with it)
 reply_inbox() {
   if [ "$MODE" = question ]; then
-    STATUS="$(timeout 4 agent-radio status 2>/dev/null)" || return 0
     # conversation mode: wait for a voice reply only when the user listens and switched "voice wait" on; otherwise just hand over a pending reply
     if printf '%s\n' "$STATUS" | grep -q '^listening: yes' && printf '%s\n' "$STATUS" | grep -q '^voice wait: yes'; then
       QUESTION_WAIT=110
     fi
   fi
-  AR_WAIT="${QUESTION_WAIT:-0}" AR_MODE="$MODE" AR_INPUT="$INPUT" python3 - <<'EOF'
+  AR_WAIT="${QUESTION_WAIT:-0}" AR_MODE="$MODE" AR_INPUT="$INPUT" python3 -I - <<'EOF'
 import json, os, re, subprocess, sys
 
 mode = os.environ["AR_MODE"]
@@ -203,8 +205,10 @@ try:
     if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", sid):
         sys.exit(0)
     wait = int(os.environ.get("AR_WAIT") or 0)
+    # a quick look (no wait) must not hang on a stuck server: the CLI gives up after 2 s
+    env = dict(os.environ, AGENT_RADIO_TIMEOUT="2") if wait == 0 else None
     r = subprocess.run(["agent-radio", "inbox", "--json", "--session", sid, "--wait", str(wait)],
-                       capture_output=True, text=True, timeout=wait + 15)
+                       capture_output=True, text=True, timeout=wait + 15 if wait else 6, env=env)
     replies = json.loads(r.stdout).get("replies") or []
     lines = []
     for x in replies:
@@ -244,6 +248,7 @@ EOF
 
 case "$MODE" in
   stop | question)
+    STATUS="$(AGENT_RADIO_TIMEOUT=2 agent-radio status 2>/dev/null)" || STATUS=""
     OUT="$(summary_guard 2>/dev/null)" || OUT=""
     if [ -n "$OUT" ]; then
       printf '%s\n' "$OUT"

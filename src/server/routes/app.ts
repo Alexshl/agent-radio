@@ -256,6 +256,8 @@ export function appRoutes(deps: FullDeps) {
     const st = stationOf(c.get('user').id)
     const listenToken = randomToken(24)
     db.update(stations).set({ listenToken, updatedAt: nowIso() }).where(eq(stations.id, st.id)).run()
+    // the old link must stop working now: current listeners are cut (best effort), a reconnect with the old token is refused by stream-auth
+    void icecast.killListeners?.(st.id)?.catch(() => {})
     emitLive(st.userId, 'station')
     return c.json(listenLinks(config, { ...st, listenToken }))
   })

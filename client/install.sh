@@ -105,8 +105,8 @@ case $add_hooks in
       hook_manual
     else
       mkdir -p "$(dirname "$SETTINGS")"
-      AR_SETTINGS="$SETTINGS" AR_HOOK="$HOOK_FILE" python3 - <<'PYEOF' || say "hook:    settings.json was not changed"
-import json, os, shutil, sys
+      AR_SETTINGS="$SETTINGS" AR_HOOK="$HOOK_FILE" python3 -I - <<'PYEOF' || say "hook:    settings.json was not changed"
+import json, os, shutil, stat, sys
 
 path, hook = os.environ["AR_SETTINGS"], os.environ["AR_HOOK"]
 data = {}
@@ -162,12 +162,16 @@ if not changed:
     sys.exit(0)
 text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 json.loads(text)
-if os.path.exists(path):
-    shutil.copy2(path, path + ".agent-radio.bak")
-tmp = path + ".tmp"
+# write through a symlink (the link stays) and keep the mode of the file (settings.json is often 600)
+real = os.path.realpath(path)
+if os.path.exists(real):
+    shutil.copy2(real, path + ".agent-radio.bak")
+tmp = real + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     f.write(text)
-os.replace(tmp, path)
+if os.path.exists(real):
+    os.chmod(tmp, stat.S_IMODE(os.stat(real).st_mode))
+os.replace(tmp, real)
 print("hook:    enabled in %s (backup: %s.agent-radio.bak)" % (path, path))
 PYEOF
     fi ;;

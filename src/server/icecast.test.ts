@@ -70,6 +70,23 @@ describe('IcecastStats light mount', () => {
     expect(await make([{ listenurl: 'http://h/x-lo', listeners: 0 }]).ice.isUp('x')).toBe(false)
     expect(await make(both).ice.isUp('x')).toBe(true)
   })
+  it('killListeners cuts every connection of both mounts, and a failing icecast is not an error', async () => {
+    const { ice, calls } = make(both)
+    expect(await ice.killListeners('x')).toBe(4)
+    expect(calls.filter((u) => u.includes('killclient'))).toEqual([
+      'http://ice/admin/killclient?mount=/x&id=1',
+      'http://ice/admin/killclient?mount=/x&id=2',
+      'http://ice/admin/killclient?mount=/x-lo&id=11',
+      'http://ice/admin/killclient?mount=/x-lo&id=12',
+    ])
+    const down = new IcecastStats('http://ice', (async () => Promise.reject(new Error('down'))) as unknown as typeof fetch, {
+      user: 'a',
+      password: 'p',
+    })
+    expect(await down.killListeners('x')).toBe(0)
+    // without admin credentials nothing can be listed
+    expect(await new IcecastStats('http://ice', (async () => new Response('x')) as unknown as typeof fetch).killListeners('x')).toBe(0)
+  })
   it('reapGhosts kills on the mount the old connection belongs to', async () => {
     const fetchImpl = (async (url: string) => {
       if (url.includes('mount=/x-lo')) return new Response(`<icestats>${cl(11, 'bbbbbbbbbb', 10)}</icestats>`)

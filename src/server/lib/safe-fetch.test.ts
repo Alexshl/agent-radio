@@ -14,7 +14,7 @@ describe('nodeTransport', () => {
     const addr = server.address()
     const port = typeof addr === 'object' && addr ? addr.port : 0
     const res = await nodeTransport(
-      new URL(`http://stream.test:${port}/live`),
+      new URL(`http://stream.invalid:${port}/live`),
       { address: '127.0.0.1', family: 4 },
       {},
       { timeoutMs: 2000 },

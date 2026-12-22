@@ -165,6 +165,31 @@ describe('passkey sign-in (usernameless)', () => {
     expect(verifyAuth).toHaveBeenLastCalledWith(expect.objectContaining({ expectedChallenge: body.challenge, expectedRPID: 'radio.test' }))
   })
 
+  it('refuses an answer made for another origin (the library is asked for the origin of PUBLIC_URL)', async () => {
+    const { t, user } = await withPasskey()
+    // like the library: the origin inside clientDataJSON must equal expectedOrigin
+    verifyAuth.mockImplementation(async (o: { response: { response: { clientDataJSON: string } }; expectedOrigin: string }) => {
+      const origin = JSON.parse(Buffer.from(o.response.response.clientDataJSON, 'base64url').toString()).origin
+      if (origin !== o.expectedOrigin) throw new Error('Unexpected authentication response origin')
+      return { verified: true, authenticationInfo: { userVerified: true, newCounter: 9 } }
+    })
+    const made = (origin: string) => ({
+      ...authResponse('cred-1', Buffer.from(user.id).toString('base64url')),
+      response: {
+        ...authResponse('cred-1').response,
+        clientDataJSON: Buffer.from(JSON.stringify({ type: 'webauthn.get', origin })).toString('base64url'),
+      },
+    })
+    let { cookie } = await loginOptions(t)
+    const evil = await t.req('/api/auth/passkey/login', { method: 'POST', cookie, json: { response: made('https://evil.example') } })
+    expect(evil.status).toBe(401)
+    expect(evil.headers.getSetCookie().some((c) => c.startsWith('ar_session='))).toBe(false)
+    ;({ cookie } = await loginOptions(t))
+    const good = await t.req('/api/auth/passkey/login', { method: 'POST', cookie, json: { response: made('http://radio.test') } })
+    expect(good.status).toBe(200)
+    expect(verifyAuth).toHaveBeenLastCalledWith(expect.objectContaining({ expectedOrigin: 'http://radio.test' }))
+  })
+
   it('a challenge works once', async () => {
     const { t } = await withPasskey()
     const { cookie } = await loginOptions(t)

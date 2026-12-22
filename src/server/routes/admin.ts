@@ -15,7 +15,7 @@ import { type Resolver, type Transport, UrlBlockedError, parseExternalUrl, safeG
 import { INVITE_DAYS, createInvite, createReset, deleteInvite, listPendingInvites } from '../lib/invites'
 import { type SettingKey, getSetting, setSetting } from '../lib/settings'
 import { checkAllPresets, checkPreset } from '../presets-health'
-import { LEVEL_RANGES, RATE_RANGE, parseSource } from '../stations'
+import { LEVEL_RANGES, RATE_RANGE, parseSource, stationOfUser } from '../stations'
 import { diskSpace, trashTrack } from '../uploads'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
 import { LLM_LABEL, LLM_PROVIDERS, LlmError, type LlmProvider, isLlmProvider, llmSecretName } from '../learn/llm'
@@ -142,7 +142,12 @@ export function adminRoutes(deps: FullDeps) {
     if (body.data.role) set.role = body.data.role
     if (body.data.disabled !== undefined) set.disabledAt = body.data.disabled ? new Date().toISOString() : null
     if (Object.keys(set).length) db.update(users).set(set).where(eq(users.id, id)).run()
-    if (body.data.disabled) dropUserSessions(db, id)
+    if (body.data.disabled) {
+      dropUserSessions(db, id)
+      // a disabled user must not keep listening: the stream is cut (best effort), stream-auth refuses a reconnect
+      const st = stationOfUser(db, id)
+      if (st) void icecast.killListeners?.(st.id)?.catch(() => {})
+    }
     return c.json({ ok: true })
   })
 
