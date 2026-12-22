@@ -5,6 +5,7 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import type { Db } from '../db/client'
 import { songLyrics, songNotes, tracks, users } from '../db/schema'
+import { RETENTION } from '../config'
 import { nowIso } from '../lib/ids'
 import { getSetting } from '../lib/settings'
 import { emitLive } from '../live'
@@ -14,7 +15,7 @@ import { LrcLibClient } from './lrclib'
 import { DEFAULT_PROMPT, MAX_INTRO_CHARS, buildSystem } from './prompt'
 import { parseJson } from '../lib/json'
 
-export const NOT_FOUND_RETRY_MS = 30 * 24 * 3600_000
+export const NOT_FOUND_RETRY_MS = RETENTION.lyricsNotFoundRetryMs
 export const ERROR_RETRY_MS = 3600_000
 // the model failing is usually transient (the local GPU busy with something else): try again soon
 export const LLM_ERROR_RETRY_MS = 10 * 60_000

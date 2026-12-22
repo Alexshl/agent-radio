@@ -4,6 +4,7 @@ import { extname, join } from 'node:path'
 import { and, desc, eq, gte, inArray } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { DAY_MS } from '../config'
 import { messages, presets, replies, stations, tracks, users } from '../db/schema'
 import { visibleToUsers } from '../presets-health'
 import type { FullDeps } from '../deps'
@@ -532,7 +533,7 @@ export function appRoutes(deps: FullDeps) {
       .orderBy(desc(messages.createdAt))
       .limit(1000)
       .all()
-    return c.json({ messages: rows.map(messageView), retentionDays: Math.round(config.messageRetentionMs / 86400_000) })
+    return c.json({ messages: rows.map(messageView), retentionDays: Math.round(config.messageRetentionMs / DAY_MS) })
   })
 
   const ownMessage = (userId: string, id: string) => {

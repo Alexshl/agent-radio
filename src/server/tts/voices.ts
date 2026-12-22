@@ -37,7 +37,7 @@ export const VOICES: VoiceInfo[] = [
 export const PROVIDER_LABEL: Record<ProviderId, string> = {
   azure: 'Azure Neural',
   piper: 'Piper',
-  local: 'Локальные нейро-голоса',
+  local: 'Local neural voices',
   remote: 'GPU',
   openai: 'OpenAI',
   gemini: 'Google Gemini',

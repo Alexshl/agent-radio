@@ -29,20 +29,21 @@ export function controlRoutes(deps: FullDeps) {
   const { db, config, library } = deps
   const r = new Hono<Env>()
 
+  // before the user is known (no key, too many tries, wrong key) the texts speak the language of the server
   r.use('*', async (c, next) => {
     const k = c.req.query('k') ?? ''
-    if (!k) return text(c, controlText('uk').unauthorized, 401)
+    if (!k) return text(c, controlText(config.ttsLang).unauthorized, 401)
     try {
       deps.controlLimiter.check(await sha256Hex(k))
     } catch (e) {
       if (e instanceof HttpError) {
-        return c.text(controlText('uk').rateLimited, 429, { ...NO_STORE, ...e.headers })
+        return c.text(controlText(config.ttsLang).rateLimited, 429, { ...NO_STORE, ...e.headers })
       }
       throw e
     }
     const userId = await authenticateControl(db, k)
     const user = userId ? userById(db, userId) : undefined
-    if (!user) return text(c, controlText('uk').unauthorized, 401)
+    if (!user) return text(c, controlText(config.ttsLang).unauthorized, 401)
     c.set('cuser', user)
     await next()
   })

@@ -1,5 +1,5 @@
 // LRCLIB (https://lrclib.net): free synced / plain lyrics by artist, title, album and duration. One request at a time, 15 s each.
-export const LRCLIB_URL = 'https://lrclib.net/api'
+import { LRCLIB_URL } from '../config'
 const USER_AGENT = 'agent-radio (+https://github.com/Alexshl/agent-radio)'
 const TIMEOUT_MS = 15_000
 const DURATION_TOLERANCE_SEC = 2

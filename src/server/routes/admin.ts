@@ -23,6 +23,7 @@ import { learnAdminRoutes } from './admin-learn'
 import { secretName } from '../tts/registry'
 import { DEFAULT_LANGS, cap, filterLangs } from '../tts/piper-catalog'
 import { APP_VERSION } from '../version'
+import { VOICE_SAMPLE } from '../lang'
 import { PIPER_DEFAULT_BY_LANG, PROVIDER_IDS, PROVIDER_LABEL, type ProviderId } from '../tts/voices'
 
 const providerBody = z.object({
@@ -56,18 +57,6 @@ const presetBody = z.object({
   description: z.string().trim().max(300).default(''),
   url: z.url({ protocol: /^https?$/ }).max(2000),
 })
-
-// the sample of "test the voice", one per interface language
-const VOICE_SAMPLE: Record<string, string> = {
-  uk: 'Привіт! Це перевірка голосу.',
-  ru: 'Привет! Это проверка голоса.',
-  en: 'Hello! This is a voice check.',
-  lv: 'Sveiki! Šī ir balss pārbaude.',
-  et: 'Tere! See on hääle kontroll.',
-  lt: 'Sveiki! Tai balso patikrinimas.',
-  de: 'Hallo! Das ist ein Stimmtest.',
-  sv: 'Hej! Det här är ett rösttest.',
-}
 
 export type Reachability = { status: 'ok' | 'slow' | 'down' | 'blocked'; ms: number | null }
 

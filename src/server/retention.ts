@@ -2,7 +2,7 @@
 import { readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { and, isNotNull, isNull, like, lt, sql } from 'drizzle-orm'
-import { type Config, clipsDir } from './config'
+import { type Config, RETENTION, clipsDir } from './config'
 import type { Db } from './db/client'
 import { invites, messages, replies, routeLog, sessions, tracks } from './db/schema'
 import { cleanupReplies } from './replies'
@@ -17,7 +17,6 @@ export interface CleanupResult {
 
 // a file in a folder that only the app writes into is an orphan when no row references its name (names are unique ids, so a data folder
 // mounted elsewhere changes nothing) and it is older than this
-const ORPHAN_AGE_MS = 86400_000
 
 function sweepOrphans(dir: string, referenced: Set<string>, now: number): number {
   let n = 0
@@ -26,7 +25,7 @@ function sweepOrphans(dir: string, referenced: Set<string>, now: number): number
       const p = join(dir, f)
       try {
         const st = statSync(p)
-        if (!st.isFile() || referenced.has(f) || now - st.mtimeMs < ORPHAN_AGE_MS) continue
+        if (!st.isFile() || referenced.has(f) || now - st.mtimeMs < RETENTION.orphanFilesMs) continue
         unlinkSync(p)
         n++
       } catch {
@@ -51,7 +50,7 @@ export function cleanup(db: Db, config: Config, now = Date.now()): CleanupResult
   const nowIso = new Date(now).toISOString()
   db.delete(sessions).where(lt(sessions.expiresAt, nowIso)).run()
   db.delete(invites)
-    .where(lt(invites.expiresAt, new Date(now - 7 * 86400_000).toISOString()))
+    .where(lt(invites.expiresAt, new Date(now - RETENTION.expiredInvitesMs).toISOString()))
     .run()
 
   cleanupReplies(db, now)

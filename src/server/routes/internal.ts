@@ -4,6 +4,7 @@ import { rmSync } from 'node:fs'
 import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { FullDeps } from '../deps'
+import { VOICE_SAMPLE } from '../lang'
 import { LLM_LABEL } from '../learn/llm'
 import { safeEqual } from '../lib/api-keys'
 import { STATION_ID, stationById } from '../stations'
@@ -60,7 +61,13 @@ export function internalRoutes(deps: FullDeps) {
   r.post('/tts-test', async (c) => {
     const started = Date.now()
     try {
-      const clip = await tts.makeClip({ text: 'Перевірка голосу.', voice: null, lang: deps.config.ttsLang, chime: false, rate: 1 })
+      const clip = await tts.makeClip({
+        text: VOICE_SAMPLE[deps.config.ttsLang] ?? VOICE_SAMPLE.en ?? 'Hello',
+        voice: null,
+        lang: deps.config.ttsLang,
+        chime: false,
+        rate: 1,
+      })
       rmSync(clip, { force: true })
       return c.json({ ok: true, ms: Date.now() - started })
     } catch (e) {

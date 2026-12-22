@@ -13,3 +13,15 @@ export const LANG_NAME: Record<string, string> = {
   de: 'German',
   sv: 'Swedish',
 }
+
+// the sample of "test the voice", one per interface language
+export const VOICE_SAMPLE: Record<string, string> = {
+  uk: 'Привіт! Це перевірка голосу.',
+  ru: 'Привет! Это проверка голоса.',
+  en: 'Hello! This is a voice check.',
+  lv: 'Sveiki! Šī ir balss pārbaude.',
+  et: 'Tere! See on hääle kontroll.',
+  lt: 'Sveiki! Tai balso patikrinimas.',
+  de: 'Hallo! Das ist ein Stimmtest.',
+  sv: 'Hej! Det här är ett rösttest.',
+}
