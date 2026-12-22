@@ -9,7 +9,7 @@ const compose = read('compose.yaml')
 const example = read('.env.example')
 const dockerfile = read('Dockerfile')
 
-const all = (text: string, re: RegExp) => [...new Set([...text.matchAll(re)].map((m) => m[1]))].sort()
+const all = (text: string, re: RegExp) => [...new Set([...text.matchAll(re)].map((m) => m[1] as string))].sort()
 const configVars = all(config, /\benv\.([A-Z][A-Z0-9_]*)/g)
 const composeVars = all(compose, /\$\{([A-Z][A-Z0-9_]*)/g)
 const exampleVars = all(example, /^#?\s*([A-Z][A-Z0-9_]*)=/gm)

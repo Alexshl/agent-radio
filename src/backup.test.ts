@@ -114,7 +114,7 @@ describe('backup.sh', () => {
     expect(r2.code, r2.out).toBe(0)
     const up = names().filter((n) => n.startsWith('uploads-'))
     expect(up).toHaveLength(1)
-    expect(spawnSync('tar', ['tzf', join(out, up[0])], { encoding: 'utf8' }).stdout).toContain('uploads/song.mp3')
+    expect(spawnSync('tar', ['tzf', join(out, up[0] as string)], { encoding: 'utf8' }).stdout).toContain('uploads/song.mp3')
   })
 
   it('a broken database fails loudly and leaves no partial files', () => {

@@ -137,16 +137,17 @@ describe('deploy.sh prod: rollback images', () => {
 
   it('keeps the newest 3 commit-tagged images and never removes one that a container uses', () => {
     const shas: string[] = [head()]
+    const short = (i: number) => (shas[i] as string).slice(0, 12)
     deploy(['prod', '--allow-listener-drop'])
     for (const n of ['b', 'c', 'd', 'e']) {
       newCommit(n)
       shas.push(head())
-      expect(deploy(['prod'], { FAKE_IN_USE: `agent-radio-app:${shas[0].slice(0, 12)}` }).code).toBe(0)
+      expect(deploy(['prod'], { FAKE_IN_USE: `agent-radio-app:${short(0)}` }).code).toBe(0)
     }
     const commitTags = tags().filter((t) => /^[0-9a-f]{12}$/.test(t))
     // the three newest (c, d, e), plus the oldest one (a), which a container uses
-    expect(commitTags.sort()).toEqual([shas[0], shas[2], shas[3], shas[4]].map((s) => s.slice(0, 12)).sort())
-    expect(tags()).not.toContain(shas[1].slice(0, 12))
+    expect(commitTags.sort()).toEqual([0, 2, 3, 4].map(short).sort())
+    expect(tags()).not.toContain(short(1))
   }, 180_000)
 })
 
