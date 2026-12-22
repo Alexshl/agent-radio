@@ -30,7 +30,9 @@ beforeEach(async () => {
   server = createServer((req, res) => {
     if (hang) return
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(req.url?.startsWith('/api/status') ? '{"up":true,"listeners":1,"listening":true,"lang":"en"}' : '{"status":"aired","replies":[]}')
+    res.end(
+      req.url?.startsWith('/api/status') ? '{"up":true,"listeners":1,"listening":true,"lang":"en"}' : '{"status":"aired","replies":[]}',
+    )
   })
   server.on('connection', (s) => {
     sockets.add(s)
