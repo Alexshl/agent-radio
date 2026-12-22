@@ -12,11 +12,11 @@ import { sha256Hex } from '../lib/ids'
 import { listPlaylists } from '../playlists'
 import { replayBody, replayMessages } from '../replay'
 import { skipNext, skipPrevious } from '../skip'
+import { onAirNow } from '../on-air'
 import { changeSource } from '../source'
 import { type StationSource, parseSource, stationOfUser, userById } from '../stations'
-import type { users } from '../db/schema'
+import type { UserRow } from '../lib/auth'
 
-type UserRow = typeof users.$inferSelect
 type Env = { Variables: { cuser: UserRow } }
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
@@ -26,23 +26,24 @@ export const CONTROL_KINDS = ['silence', 'playlist', 'folder', 'station', 'all']
 type Kind = (typeof CONTROL_KINDS)[number]
 
 export function controlRoutes(deps: FullDeps) {
-  const { db, config, icecast, airing, library } = deps
+  const { db, config, library } = deps
   const r = new Hono<Env>()
 
+  // before the user is known (no key, too many tries, wrong key) the texts speak the language of the server
   r.use('*', async (c, next) => {
     const k = c.req.query('k') ?? ''
-    if (!k) return text(c, controlText('uk').unauthorized, 401)
+    if (!k) return text(c, controlText(config.ttsLang).unauthorized, 401)
     try {
       deps.controlLimiter.check(await sha256Hex(k))
     } catch (e) {
       if (e instanceof HttpError) {
-        return c.text(controlText('uk').rateLimited, 429, { ...NO_STORE, ...e.headers })
+        return c.text(controlText(config.ttsLang).rateLimited, 429, { ...NO_STORE, ...e.headers })
       }
       throw e
     }
     const userId = await authenticateControl(db, k)
     const user = userId ? userById(db, userId) : undefined
-    if (!user) return text(c, controlText('uk').unauthorized, 401)
+    if (!user) return text(c, controlText(config.ttsLang).unauthorized, 401)
     c.set('cuser', user)
     await next()
   })
@@ -139,14 +140,13 @@ export function controlRoutes(deps: FullDeps) {
     const t = controlText(user.lang)
     try {
       const st = stationOf(user)
-      const [up, ls, title] = await Promise.all([icecast.isUp(st.id), deps.listeners.observe(st.id), icecast.title?.(st.id) ?? null])
-      const file = airing.current(st.id)
+      const now = await onAirNow(deps, st.id, deps.listeners.observe(st.id))
       return text(
         c,
         [
-          `${t.statusOnAir}: ${up === true ? t.yes : t.no}`,
-          `${t.listeners}: ${ls.listeners ?? 0}`,
-          `${t.nowPlaying}: ${(file ? file.title : title) || '—'}`,
+          `${t.statusOnAir}: ${now.up ? t.yes : t.no}`,
+          `${t.listeners}: ${now.listeners.listeners ?? 0}`,
+          `${t.nowPlaying}: ${now.title || '—'}`,
           `${t.source}: ${sourceName(user, t, parseSource(st.source))}`,
         ].join('\n'),
       )

@@ -6,7 +6,7 @@ import { users } from '../db/schema'
 import { safeEqual } from '../lib/api-keys'
 import { MOUNT_LO } from '../icecast'
 import { HttpError, notFound } from '../lib/http'
-import { STATION_ID, stationById } from '../stations'
+import { STATION_ID, stationById, streamUrl } from '../stations'
 
 export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = fetch) {
   const stream = new Hono()
@@ -25,7 +25,7 @@ export function streamRoutes(db: Db, config: Config, fetchImpl: typeof fetch = f
     if (db.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, st.userId)).get()?.disabledAt) throw notFound()
 
     if (ext === '.m3u') {
-      const body = `#EXTM3U\n#EXTINF:-1,agent-radio\n${config.publicUrl}/stream/${id}.mp3?k=${encodeURIComponent(st.listenToken)}\n`
+      const body = `#EXTM3U\n#EXTINF:-1,agent-radio\n${streamUrl(config, id, st.listenToken)}\n`
       return c.body(body, 200, { 'Content-Type': 'audio/x-mpegurl', 'Cache-Control': 'no-store' })
     }
 

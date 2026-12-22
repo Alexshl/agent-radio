@@ -1,5 +1,8 @@
 // Tests of guards that nothing checked before: each fails when its guard is taken out.
+import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
+import { messages } from './db/schema'
+import { newId } from './lib/ids'
 import { RateLimiter } from './lib/rate-limit'
 import { PASSWORD, addUser, cookieOf, login, setup, userWithKey } from './test-utils'
 
@@ -190,5 +193,45 @@ describe('GET /api/app/connect', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ publicUrl: 'http://radio.test' })
     expect((await t.req('/api/app/connect')).status).toBe(401)
+  })
+})
+
+describe('POST /api/app/history/:id/synthesize', () => {
+  const addVoiceMessage = (t: ReturnType<typeof setup>, userId: string) => {
+    const id = newId()
+    t.db
+      .insert(messages)
+      .values({
+        id,
+        userId,
+        session: 's',
+        host: null,
+        text: 'hello',
+        status: 'skipped',
+        clipPath: null,
+        type: 'voice',
+        createdAt: new Date().toISOString(),
+      })
+      .run()
+    return id
+  }
+
+  it('synthesizes the own message, and a message of another user is 404 with nothing synthesized', async () => {
+    const t = setup()
+    const { user } = await addUser(t, 'a@x.io')
+    await addUser(t, 'b@x.io')
+    const id = addVoiceMessage(t, user.id)
+    const cookieB = await login(t, 'b@x.io')
+    const foreign = await t.req(`/api/app/history/${id}/synthesize`, { method: 'POST', cookie: cookieB })
+    expect(foreign.status).toBe(404)
+    expect(t.makeClip).not.toHaveBeenCalled()
+    expect(t.db.select().from(messages).where(eq(messages.id, id)).get()?.clipPath).toBeNull()
+    expect((await t.req(`/api/app/history/${id}/synthesize`, { method: 'POST' })).status).toBe(401)
+
+    const cookieA = await login(t, 'a@x.io')
+    const own = await t.req(`/api/app/history/${id}/synthesize`, { method: 'POST', cookie: cookieA })
+    expect(own.status).toBe(200)
+    expect(t.makeClip).toHaveBeenCalledTimes(1)
+    expect(t.db.select().from(messages).where(eq(messages.id, id)).get()?.clipPath).toBeTruthy()
   })
 })

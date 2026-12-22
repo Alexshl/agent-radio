@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { runProcess } from '../lib/run-process'
 import type { CatalogVoice } from './piper-catalog'
 import type { TtsProvider, TtsRequest } from './types'
 import { PIPER_DEFAULT_BY_LANG } from './voices'
@@ -133,16 +133,13 @@ export class PiperProvider implements TtsProvider {
     const model = await this.ensureModel(modelId)
     const out = `${outBase}.wav`
     const args = ['-m', model, '-f', out, ...(speaker === null ? [] : ['--speaker', String(speaker)]), ...lengthScaleArgs(model, req.rate)]
-    await new Promise<void>((resolve, reject) => {
-      const p = spawn(this.bin, args, { stdio: ['pipe', 'ignore', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL' })
-      let err = ''
-      p.stderr.on('data', (d) => {
-        err = (err + d).slice(-500)
-      })
-      p.on('error', reject)
-      p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`piper exited with ${code}: ${err}`))))
-      p.stdin.end(`${req.text.replace(/\s+/g, ' ').trim()}\n`)
+    const r = await runProcess(this.bin, args, {
+      timeoutMs: 60_000,
+      stdin: 'pipe',
+      stderrMax: 500,
+      onSpawn: (p) => p.stdin?.end(`${req.text.replace(/\s+/g, ' ').trim()}\n`),
     })
+    if (r.code !== 0) throw new Error(`piper exited with ${r.code}: ${r.stderr}`)
     return out
   }
 }

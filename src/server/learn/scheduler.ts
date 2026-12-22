@@ -15,18 +15,18 @@ import { emitLive } from '../live'
 import { engineTrackPath } from '../music'
 import { getPlaylist } from '../playlists'
 import { type StationRow, parseSource, stationOfUser, withStationLock } from '../stations'
+import { LOST_AFTER_MS } from '../delivery'
 import type { SongPreparer } from './prepare'
 import { LEARN_EVERY, type LearnPlayRow, OPEN_STATUSES, closeOpenPlays, skipFlags } from './plays'
+import type { UserRow } from '../lib/auth'
+import { engineClipPath } from '../config'
 
-// the engine forgets a clip it never heard of (restart): queue again after this
-const LOST_AFTER_MS = 3_000
 // a song queued longer ago than this and still "queued" in the engine: gone for good
 const STUCK_AFTER_MS = 30 * 60_000
 const RETRY_WINDOW_MS = 10 * 60_000
 const MAX_ATTEMPTS = 3
 const INTRO_TIMEOUT_MS = 25_000
 
-type UserRow = typeof users.$inferSelect
 type Part = Pick<FullDeps, 'db' | 'config' | 'engine' | 'tts'> & Partial<Pick<FullDeps, 'listeners'>>
 interface Track {
   id: string
@@ -280,7 +280,7 @@ export class LearnScheduler {
       if (row.introMsg && row.introClip && existsSync(row.introClip)) {
         try {
           const gain = Math.max(-24, Math.min(24, st.voiceGainDb - st.musicGainDb))
-          await engine.pushMusic(st.id, join(config.engineSharedDir, 'clips', basename(row.introClip)), row.introMsg, {
+          await engine.pushMusic(st.id, engineClipPath(config, basename(row.introClip)), row.introMsg, {
             title: title ?? introText(t),
             amplifyDb: gain,
           })

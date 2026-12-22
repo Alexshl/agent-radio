@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { vi } from 'vitest'
 import { createApp } from './app'
-import { loadConfig } from './config'
+import { loadConfig, clipsDir } from './config'
 import { openDb } from './db/client'
 import { users } from './db/schema'
 import { type Deps, withDefaults } from './deps'
@@ -97,7 +97,7 @@ export function setup(
     killListeners: vi.fn(async (_id: string) => 0),
   }
   const makeClip = vi.fn(async () => {
-    mkdirSync(join(config.sharedDir, 'clips'), { recursive: true })
+    mkdirSync(clipsDir(config), { recursive: true })
     const f = join(config.sharedDir, 'clips', `clip-${Math.random().toString(36).slice(2)}.mp3`)
     writeFileSync(f, 'x')
     return f
@@ -105,7 +105,7 @@ export function setup(
   const media = {
     probe: vi.fn(async () => ({ durationSec: 30, hasAudio: true })),
     makeTrack: vi.fn(async (p: { out: string }) => {
-      mkdirSync(join(config.sharedDir, 'clips'), { recursive: true })
+      mkdirSync(clipsDir(config), { recursive: true })
       writeFileSync(p.out, 'mp3-bytes')
     }),
   } satisfies MediaTools

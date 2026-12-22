@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, statSync, utimesSync } f
 import { dirname, join } from 'node:path'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
-import { messages, type users } from './db/schema'
+import { messages } from './db/schema'
 import type { FullDeps } from './deps'
 import { HttpError, badRequest, notFound } from './lib/http'
 import { newId, nowIso } from './lib/ids'
@@ -15,8 +15,9 @@ import { emitLive } from './live'
 import { REPLAY_NOTE, ROUTING_NOTE, clipSeconds, speechOfMessage } from './say'
 import type { StationRow } from './stations'
 import { assertDiskFree } from './uploads'
+import type { UserRow } from './lib/auth'
+import { clipsDir } from './config'
 
-type UserRow = typeof users.$inferSelect
 type MessageRow = typeof messages.$inferSelect
 
 export const MAX_REPLAY = 3
@@ -88,8 +89,8 @@ export async function replayMessages(
 
   const release = deps.userLock.acquire(user.id)
   try {
-    const clipsDir = join(config.sharedDir, 'clips')
-    mkdirSync(clipsDir, { recursive: true })
+    const clipsPath = clipsDir(config)
+    mkdirSync(clipsPath, { recursive: true })
     const ids: string[] = []
     let status: ReplayResult['status'] = 'aired'
     for (const m of picked) {
@@ -116,7 +117,7 @@ export async function replayMessages(
       }
       // its own name for the file: clip retention of the original must not pull the file from under the replay
       const id = newId()
-      const copy = join(clipsDir, `${id}.mp3`)
+      const copy = join(clipsPath, `${id}.mp3`)
       copyClip(clip, copy)
       db.insert(messages)
         .values({

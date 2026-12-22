@@ -57,9 +57,9 @@ export async function seedAdmin(deps: Pick<FullDeps, 'db' | 'config'>) {
 }
 
 const DEFAULT_PRESETS = [
-  { name: 'SomaFM · Groove Salad', description: 'Эмбиент и даунтемпо · 128 kbps', url: 'https://ice1.somafm.com/groovesalad-128-mp3' },
-  { name: 'SomaFM · Drone Zone', description: 'Атмосферный эмбиент без ритма', url: 'https://ice1.somafm.com/dronezone-128-mp3' },
-  { name: 'Radio Paradise · Main Mix', description: 'Эклектика без рекламы', url: 'http://stream.radioparadise.com/mp3-128' },
+  { name: 'SomaFM · Groove Salad', description: 'Ambient and downtempo · 128 kbps', url: 'https://ice1.somafm.com/groovesalad-128-mp3' },
+  { name: 'SomaFM · Drone Zone', description: 'Atmospheric ambient, no beat', url: 'https://ice1.somafm.com/dronezone-128-mp3' },
+  { name: 'Radio Paradise · Main Mix', description: 'Eclectic mix, no ads', url: 'http://stream.radioparadise.com/mp3-128' },
 ]
 
 export function seedPresets(deps: Pick<FullDeps, 'db'>) {

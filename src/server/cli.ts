@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 import { users } from './db/schema'
 import { createApiKey } from './lib/api-keys'
 import { checkPasswordPolicy, hashPassword } from './lib/password'
-import { createUser, findUserByEmail, setStationSource, sourceSchema, stationOfUser } from './stations'
+import { createUser, findUserByEmail, setStationSource, sourceSchema, stationOfUser, streamUrl } from './stations'
 
 const USAGE = `usage:
   cli create-user <email> [name]
@@ -27,7 +27,7 @@ function station(userId: string) {
   return st
 }
 
-const listen = (id: string, token: string) => `${config.publicUrl}/stream/${id}.mp3?k=${token}`
+const listen = (id: string, token: string) => streamUrl(config, id, token)
 
 try {
   if (cmd === 'create-user') {

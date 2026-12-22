@@ -5,12 +5,12 @@ import { and, eq, inArray, isNotNull, lt } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { messages, replies } from './db/schema'
 import { nowIso } from './lib/ids'
+import { RETENTION } from './config'
 import type { Stt } from './stt'
 
 export type ReplyRow = typeof replies.$inferSelect
 
 export const REPLY_NEW_TTL_MS = 24 * 3600_000
-export const REPLY_AUDIO_TTL_MS = 7 * 86400_000
 export const MAX_WAIT_SEC = 120
 
 // a reply became 'new': wakes the long-poll of the same user + Claude Code session
@@ -101,7 +101,7 @@ export function cleanupReplies(db: Db, now = Date.now()) {
     .set({ status: 'expired' })
     .where(and(inArray(replies.status, ['new', 'draft', 'confirm']), lt(replies.createdAt, new Date(now - REPLY_NEW_TTL_MS).toISOString())))
     .run()
-  const cutoff = new Date(now - REPLY_AUDIO_TTL_MS).toISOString()
+  const cutoff = new Date(now - RETENTION.replyAudioMs).toISOString()
   const old = db
     .select({ audioPath: replies.audioPath })
     .from(replies)

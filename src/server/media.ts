@@ -1,5 +1,6 @@
 // ffprobe / ffmpeg for files agents upload (/api/play). Behind an interface so tests do not need the binaries.
-import { spawn } from 'node:child_process'
+
+import { runProcess } from './lib/run-process'
 
 export interface ProbeResult {
   durationSec: number
@@ -18,29 +19,11 @@ const SAFE_INPUT = ['-protocol_whitelist', 'file', '-format_whitelist', INPUT_FO
 export const PROBE_TIMEOUT_MS = 20_000
 export const FFMPEG_TIMEOUT_MS = 120_000
 
-export function run(bin: string, args: string[], timeoutMs: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    // a stuck or hostile file cannot hold the process for long: SIGKILL at the deadline
-    const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, killSignal: 'SIGKILL' })
-    let out = ''
-    let err = ''
-    p.stdout.on('data', (d) => {
-      out += d
-    })
-    p.stderr.on('data', (d) => {
-      err = (err + d).slice(-500)
-    })
-    p.on('error', reject)
-    // killed at the deadline: do not wait for pipes that a grandchild may still hold open
-    p.on('exit', (_code, signal) => {
-      if (signal) reject(new Error(`${bin} killed (${signal}, timeout ${timeoutMs} ms)`))
-    })
-    p.on('close', (code, signal) =>
-      code === 0
-        ? resolve(out)
-        : reject(new Error(signal ? `${bin} killed (${signal}, timeout ${timeoutMs} ms)` : `${bin} exited with ${code}: ${err}`)),
-    )
-  })
+export async function run(bin: string, args: string[], timeoutMs: number): Promise<string> {
+  // a stuck or hostile file cannot hold the process for long: SIGKILL at the deadline
+  const r = await runProcess(bin, args, { timeoutMs, captureStdout: true, stderrMax: 500 })
+  if (r.code === 0) return r.stdout
+  throw new Error(r.signal ? `${bin} killed (${r.signal}, timeout ${timeoutMs} ms)` : `${bin} exited with ${r.code}: ${r.stderr}`)
 }
 
 export class FfmpegMedia implements MediaTools {

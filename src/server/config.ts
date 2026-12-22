@@ -1,3 +1,24 @@
+// ---- Fixed periods and addresses: the one place to change them (no env variables: an operator has no reason to tune these) ----
+export const DAY_MS = 24 * 60 * 60 * 1000
+export const RETENTION = {
+  // messages (and routed replies with their journal) are deleted after this
+  messagesMs: 30 * DAY_MS,
+  // the audio file of a clip or an uploaded song is deleted after this; the message stays and loses its clip
+  clipsMs: 7 * DAY_MS,
+  // a sign-in session lasts this long
+  sessionsMs: 30 * DAY_MS,
+  // an invite or reset link is removed this long after it expired
+  expiredInvitesMs: 7 * DAY_MS,
+  // the stored audio of a voice reply is deleted after this
+  replyAudioMs: 7 * DAY_MS,
+  // a file nothing points at (a crashed upload) is removed when it is older than this
+  orphanFilesMs: DAY_MS,
+  // a song with no lyrics found is looked up again after this
+  lyricsNotFoundRetryMs: 30 * DAY_MS,
+} as const
+// where lyrics come from (learn mode)
+export const LRCLIB_URL = 'https://lrclib.net/api'
+
 export interface Config {
   port: number
   dataDir: string
@@ -84,12 +105,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     replayRatePerMin: Number(env.REPLAY_RATE_PER_MIN ?? 20),
     replyRatePerMin: Number(env.REPLY_RATE_PER_MIN ?? 20),
     sayWaitMs: Number(env.SAY_SYNC_WAIT_MS ?? 15_000),
-    maxClipAgeMs: 7 * 24 * 60 * 60 * 1000,
-    messageRetentionMs: 30 * 24 * 60 * 60 * 1000,
+    maxClipAgeMs: RETENTION.clipsMs,
+    messageRetentionMs: RETENTION.messagesMs,
     appSecret: env.APP_SECRET?.trim() || null,
     webDir: env.WEB_DIR ?? './dist/client',
     clientFilesDir: env.CLIENT_FILES_DIR ?? './client',
-    sessionTtlMs: 30 * 24 * 60 * 60 * 1000,
+    sessionTtlMs: RETENTION.sessionsMs,
     cookieSecure: publicUrl.startsWith('https://'),
     ffmpegBin: env.FFMPEG_BIN ?? 'ffmpeg',
     ffprobeBin: env.FFPROBE_BIN ?? 'ffprobe',
@@ -99,3 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
   }
 }
+
+// Generated speech clips and converted uploads live in <shared>/clips: the app writes them, the engine plays them (it sees the volume under its own path)
+export const clipsDir = (config: Pick<Config, 'sharedDir'>) => `${config.sharedDir}/clips`
+export const engineClipPath = (config: Pick<Config, 'engineSharedDir'>, file: string) => `${config.engineSharedDir}/clips/${file}`

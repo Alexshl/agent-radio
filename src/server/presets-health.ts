@@ -1,9 +1,9 @@
 // Preset station health: a few seconds of every stream are decoded with ffmpeg (the same way the engine would play it).
 // A preset that fails twice in a row is hidden from users (HIDE_AFTER_FAILS); presets are never deleted automatically.
-import { spawn } from 'node:child_process'
 import { eq } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { presets } from './db/schema'
+import { runProcess } from './lib/run-process'
 import { type Resolver, type Transport, safeGet } from './lib/safe-fetch'
 
 export const CHECK_TIMEOUT_MS = 20_000
@@ -28,50 +28,39 @@ export function ffmpegProbe(
       res.destroy()
       throw new Error(`stream answered ${res.status}`)
     }
-    return new Promise<string>((resolve, reject) => {
-      const args = [
-        '-nostdin',
-        '-hide_banner',
-        '-protocol_whitelist',
-        'pipe',
-        '-t',
-        '5',
-        '-i',
-        'pipe:0',
-        '-af',
-        'volumedetect',
-        '-f',
-        'null',
-        '-',
-      ]
-      const child = spawn(ffmpegBin, args, { stdio: ['pipe', 'ignore', 'pipe'] })
-      let err = ''
-      child.stderr.on('data', (d) => {
-        err = (err + d.toString()).slice(-20_000)
-      })
-      // ffmpeg stops reading after 5 s of audio: a broken pipe is expected, not an error
-      child.stdin.on('error', () => {})
-      res.body.on('error', () => child.stdin.end())
-      res.body.pipe(child.stdin)
-      const timer = setTimeout(
-        () => {
-          child.kill('SIGKILL')
-          reject(new Error('timeout'))
+    const args = [
+      '-nostdin',
+      '-hide_banner',
+      '-protocol_whitelist',
+      'pipe',
+      '-t',
+      '5',
+      '-i',
+      'pipe:0',
+      '-af',
+      'volumedetect',
+      '-f',
+      'null',
+      '-',
+    ]
+    try {
+      const r = await runProcess(ffmpegBin, args, {
+        timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - started)),
+        stdin: 'pipe',
+        stderrMax: 20_000,
+        onSpawn: (child) => {
+          // ffmpeg stops reading after 5 s of audio: a broken pipe is expected, not an error
+          child.stdin?.on('error', () => {})
+          res.body.on('error', () => child.stdin?.end())
+          res.body.pipe(child.stdin as NodeJS.WritableStream)
         },
-        Math.max(1_000, timeoutMs - (Date.now() - started)),
-      )
-      child.on('error', (e) => {
-        clearTimeout(timer)
-        res.destroy()
-        reject(e)
       })
-      child.on('close', (code) => {
-        clearTimeout(timer)
-        res.destroy()
-        if (code === 0) resolve(err)
-        else reject(new Error(`ffmpeg exited with ${code}`))
-      })
-    })
+      if (r.signal) throw new Error('timeout')
+      if (r.code !== 0) throw new Error(`ffmpeg exited with ${r.code}`)
+      return r.stderr
+    } finally {
+      res.destroy()
+    }
   }
 }
 

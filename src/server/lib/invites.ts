@@ -1,6 +1,7 @@
 // One-time links: invite (creates the user and the station) and password reset (sets a new password). Only the token hash is stored.
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import type { Db } from '../db/client'
+import { DAY_MS } from '../config'
 import { invites, users } from '../db/schema'
 import { createUser, findUserByEmail } from '../stations'
 import { HttpError, badRequest } from './http'
@@ -8,7 +9,6 @@ import { newId, nowIso, randomToken, sha256Hex } from './ids'
 import { checkPasswordPolicy, hashPassword } from './password'
 
 export const INVITE_DAYS = [1, 7, 30] as const
-const DAY = 24 * 60 * 60 * 1000
 export type InviteRow = typeof invites.$inferSelect
 
 async function insertLink(
@@ -28,7 +28,7 @@ async function insertLink(
       userId: p.userId,
       createdBy: p.createdBy,
       createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + p.days * DAY).toISOString(),
+      expiresAt: new Date(now + p.days * DAY_MS).toISOString(),
     })
     .returning()
     .get()

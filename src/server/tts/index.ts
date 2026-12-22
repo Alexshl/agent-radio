@@ -1,11 +1,11 @@
-import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Config } from '../config'
+import { type Config, clipsDir } from '../config'
 import type { Db } from '../db/client'
 import { newId } from '../lib/ids'
+import { runProcess } from '../lib/run-process'
 import { prepareSpeech, stressTarget } from './pronunciation'
 import { latinTarget, latinToCyrillic } from './translit'
 import { loadEntries } from './pronunciation-store'
@@ -15,20 +15,9 @@ import type { ProviderId } from './voices'
 export type { TtsProvider, TtsRequest } from './types'
 export { TtsRegistry } from './registry'
 
-export function ffmpeg(args: string[], bin = 'ffmpeg'): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(bin, ['-hide_banner', '-loglevel', 'error', '-y', ...args], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      timeout: 120_000,
-      killSignal: 'SIGKILL',
-    })
-    let err = ''
-    p.stderr.on('data', (d) => {
-      err = (err + d).slice(-500)
-    })
-    p.on('error', reject)
-    p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code}: ${err}`))))
-  })
+export async function ffmpeg(args: string[], bin = 'ffmpeg'): Promise<void> {
+  const r = await runProcess(bin, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { timeoutMs: 120_000, stderrMax: 500 })
+  if (r.code !== 0) throw new Error(`ffmpeg exited with ${r.code}: ${r.stderr}`)
 }
 
 // Two soft sine notes, generated once with ffmpeg.
@@ -159,7 +148,7 @@ export class TtsService {
     const work = await mkdtemp(join(tmpdir(), 'tts-'))
     try {
       const speech = await this.synthesize(req, join(work, 'speech'))
-      const dir = join(this.config.sharedDir, 'clips')
+      const dir = clipsDir(this.config)
       mkdirSync(dir, { recursive: true })
       const out = join(dir, `${newId()}.mp3`)
       const voiceChain = VOICE_CHAIN

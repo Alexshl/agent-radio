@@ -4,6 +4,7 @@ import { extname, join } from 'node:path'
 import { and, desc, eq, gte, inArray } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { DAY_MS } from '../config'
 import { messages, presets, replies, stations, tracks, users } from '../db/schema'
 import { visibleToUsers } from '../presets-health'
 import type { FullDeps } from '../deps'
@@ -29,8 +30,9 @@ import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, clipSeconds, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
+import { onAirNow } from '../on-air'
 import { skipNext, skipPrevious } from '../skip'
-import { changeSource } from '../source'
+import { assertOwnUrlAllowed, changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
 import { assertDiskFree, assertMayUpload, assertQuota, INCOMING_DIR, ingestFile, UPLOAD_EXT, UPLOAD_MAX_MB, uploadPolicy } from '../uploads'
 import { checkReachable } from './admin'
@@ -45,6 +47,8 @@ import {
   sourceSchema,
   stationOfUser,
   setStationMusic,
+  streamPath,
+  streamUrl,
   withStationLock,
 } from '../stations'
 
@@ -74,20 +78,20 @@ const settingsBody = z.object({
 })
 
 export function listenLinks(config: FullDeps['config'], st: StationRow) {
-  const q = `k=${st.listenToken}`
+  const { id, listenToken: k } = st
   return {
-    listenUrl: `${config.publicUrl}/stream/${st.id}.mp3?${q}`,
-    listenLoUrl: `${config.publicUrl}/stream/${st.id}-lo.aac?${q}`,
-    m3uUrl: `${config.publicUrl}/stream/${st.id}.m3u?${q}`,
+    listenUrl: streamUrl(config, id, k),
+    listenLoUrl: streamUrl(config, id, k, '-lo.aac'),
+    m3uUrl: streamUrl(config, id, k, '.m3u'),
     // same-origin URL for the in-browser player
-    webStreamPath: `/stream/${st.id}.mp3?${q}`,
+    webStreamPath: streamPath(id, k),
     // the light stream (AAC, for a weak connection): the same token, see docs/stream-quality.md
-    webStreamLoPath: `/stream/${st.id}-lo.aac?${q}`,
+    webStreamLoPath: streamPath(id, k, '-lo.aac'),
   }
 }
 
 export function appRoutes(deps: FullDeps) {
-  const { db, config, engine, icecast, registry, library, airing } = deps
+  const { db, config, engine, icecast, registry, library } = deps
   const r = new Hono<AppEnv>()
   r.use('*', csrfGuard(config))
   r.use('*', requireSession(db))
@@ -209,13 +213,12 @@ export function appRoutes(deps: FullDeps) {
   // polled while the page is open
   r.get('/live', async (c) => {
     const st = stationOf(c.get('user').id)
-    const [up, listeners, title] = await Promise.all([icecast.isUp(st.id), icecast.listeners(st.id), icecast.title?.(st.id) ?? null])
-    const file = airing.current(st.id)
+    const now = await onAirNow(deps, st.id, icecast.listeners(st.id))
     return c.json({
-      up: up === true,
-      listeners: (listeners ?? 0) + deps.devices.count(st.userId),
-      title: file ? file.title : title,
-      file: !!file,
+      up: now.up,
+      listeners: (now.listeners ?? 0) + deps.devices.count(st.userId),
+      title: now.title,
+      file: now.file,
     })
   })
 
@@ -244,10 +247,7 @@ export function appRoutes(deps: FullDeps) {
     deps.checkLimiter.check(user.id)
     const body = z.object({ url: z.string().max(2000) }).safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body')
-    const isPreset = !!db.select().from(presets).where(eq(presets.url, body.data.url)).get()
-    if (!isPreset && user.role !== 'admin' && !getSetting(db, 'allowOwnUrls')) {
-      throw new HttpError(403, 'own_urls_disabled', 'Own stream links are switched off by the administrator')
-    }
+    assertOwnUrlAllowed(deps, user, body.data.url)
     const r = await checkReachable(body.data.url, { resolver: deps.resolver, transport: deps.transport })
     return c.json({ status: r.status === 'slow' ? 'ok' : r.status })
   })
@@ -533,7 +533,7 @@ export function appRoutes(deps: FullDeps) {
       .orderBy(desc(messages.createdAt))
       .limit(1000)
       .all()
-    return c.json({ messages: rows.map(messageView), retentionDays: Math.round(config.messageRetentionMs / 86400_000) })
+    return c.json({ messages: rows.map(messageView), retentionDays: Math.round(config.messageRetentionMs / DAY_MS) })
   })
 
   const ownMessage = (userId: string, id: string) => {
@@ -584,6 +584,22 @@ export function appRoutes(deps: FullDeps) {
   const REPLY_EXT = new Set(['.webm', '.mp4', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.mp3'])
   const REPLY_MAX_BYTES = 10 * 1024 * 1024
 
+  // the upload stays as the stored audio (a failed transcription can be retried)
+  const receiveReplyAudio = async (userId: string, req: Request) => {
+    deps.replyLimiter.check(userId)
+    assertDiskFree(config.dataDir, declaredBytes(req))
+    const up = await receiveUpload(req, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
+    const id = newId()
+    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
+    try {
+      renameSync(up.file, audioPath)
+    } catch {
+      rmSync(up.file, { force: true })
+      throw new HttpError(500, 'store_failed', 'Could not store the audio')
+    }
+    return { id, audioPath }
+  }
+
   const ownReply = (userId: string, id: string) => {
     const row = db
       .select()
@@ -599,18 +615,7 @@ export function appRoutes(deps: FullDeps) {
     const m = ownMessage(user.id, c.req.param('id'))
     if (!m.claudeSession) throw new HttpError(409, 'no_reply_target', 'This message did not come from a Claude Code session')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
-    deps.replyLimiter.check(user.id)
-    assertDiskFree(config.dataDir, declaredBytes(c.req.raw))
-    const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
-    const id = newId()
-    // the upload stays as the stored audio (a failed transcription can be retried)
-    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
-    try {
-      renameSync(up.file, audioPath)
-    } catch {
-      rmSync(up.file, { force: true })
-      throw new HttpError(500, 'store_failed', 'Could not store the audio')
-    }
+    const { id, audioPath } = await receiveReplyAudio(user.id, c.req.raw)
     const created = db
       .insert(replies)
       .values({
@@ -673,17 +678,7 @@ export function appRoutes(deps: FullDeps) {
   r.post('/replies', async (c) => {
     const user = c.get('user')
     if (!deps.stt.available) throw new HttpError(503, 'stt_unavailable', 'Speech recognition is not configured')
-    deps.replyLimiter.check(user.id)
-    assertDiskFree(config.dataDir, declaredBytes(c.req.raw))
-    const up = await receiveUpload(c.req.raw, join(config.dataDir, 'replies'), REPLY_MAX_BYTES, REPLY_EXT, 'audio')
-    const id = newId()
-    const audioPath = join(config.dataDir, 'replies', `${id}${extname(up.file)}`)
-    try {
-      renameSync(up.file, audioPath)
-    } catch {
-      rmSync(up.file, { force: true })
-      throw new HttpError(500, 'store_failed', 'Could not store the audio')
-    }
+    const { id, audioPath } = await receiveReplyAudio(user.id, c.req.raw)
     const created = db
       .insert(replies)
       .values({ id, userId: user.id, messageId: null, claudeSession: null, audioPath, status: 'transcribing', createdAt: nowIso() })

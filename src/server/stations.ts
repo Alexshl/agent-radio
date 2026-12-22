@@ -12,6 +12,11 @@ import { writePlaylist, writeTrackList } from './music'
 import { getPlaylist } from './playlists'
 import { relayUrlFor } from './routes/relay'
 
+// The listener URLs of a station: /stream/<id><suffix>?k=<token>. The suffix is '.mp3' (main), '-lo.aac' (light) or '.m3u' (playlist file).
+export const streamPath = (id: string, token: string, suffix = '.mp3') => `/stream/${id}${suffix}?k=${encodeURIComponent(token)}`
+export const streamUrl = (config: { publicUrl: string }, id: string, token: string, suffix = '.mp3') =>
+  `${config.publicUrl}${streamPath(id, token, suffix)}`
+
 export const sourceSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('relay'), url: z.url({ protocol: /^https?$/ }).max(2000), name: z.string().max(200).optional() }),
   // folder inside the music library ('' = the whole library)

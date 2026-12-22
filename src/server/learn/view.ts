@@ -2,11 +2,11 @@
 // and the card of one song. Everything is scoped to the signed-in user: the shared lyrics / notes cache is reached only through their own plays.
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { learnPlays, learnSongPrefs, playlistTracks, songLyrics, songNotes, stations, tracks, type users } from '../db/schema'
+import { learnPlays, learnSongPrefs, playlistTracks, songLyrics, songNotes, stations, tracks } from '../db/schema'
 import { parseSource } from '../stations'
 import { plainLines } from './lrc'
-
-type UserRow = typeof users.$inferSelect
+import type { UserRow } from '../lib/auth'
+import { parseJson } from '../lib/json'
 
 export interface LyricLine {
   ms: number | null
@@ -14,13 +14,6 @@ export interface LyricLine {
   tr: string | null
 }
 
-const json = <T>(s: string | null | undefined, d: T): T => {
-  try {
-    return s ? (JSON.parse(s) as T) : d
-  } catch {
-    return d
-  }
-}
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim()
 
 // the plays that were heard (or are being heard): the intro alone does not count
@@ -32,7 +25,7 @@ export function buildLines(lyr: typeof songLyrics.$inferSelect | undefined, pair
   if (lyr?.status !== 'found') return []
   const byText = new Map<string, string>()
   for (const p of pairs ?? []) if (!byText.has(norm(p.src))) byText.set(norm(p.src), p.tr)
-  const synced = json<{ t: number; text: string }[]>(lyr.synced, [])
+  const synced = parseJson<{ t: number; text: string }[]>(lyr.synced, [])
   if (synced.length) {
     const sameCount = !!pairs && pairs.length === synced.length
     return synced.map((l, i) => ({
@@ -61,7 +54,7 @@ function songParts(db: Db, trackId: string, lang: string) {
     .from(songNotes)
     .where(and(eq(songNotes.trackId, trackId), eq(songNotes.lang, lang)))
     .get()
-  const pairs = json<{ src: string; tr: string }[] | null>(notes?.pairs, null)
+  const pairs = parseJson<{ src: string; tr: string }[] | null>(notes?.pairs, null)
   const lines = buildLines(lyr, pairs)
   return {
     lyr,
@@ -75,7 +68,7 @@ function songParts(db: Db, trackId: string, lang: string) {
     noteView: notes
       ? {
           summary: notes.summary ?? '',
-          hooks: hookView(json<string[]>(notes.hooks, []), pairs),
+          hooks: hookView(parseJson<string[]>(notes.hooks, []), pairs),
           intro: notes.introText,
         }
       : null,

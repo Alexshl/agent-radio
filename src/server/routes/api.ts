@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { clipsDir } from '../config'
 import { apiKeys, messages } from '../db/schema'
 import type { FullDeps } from '../deps'
 import type { AppEnv } from '../env'
@@ -17,9 +18,10 @@ import { newId, nowIso } from '../lib/ids'
 import { getSetting } from '../lib/settings'
 import { emitLive } from '../live'
 import { MAX_WAIT_SEC, waitReplies } from '../replies'
+import { onAirNow } from '../on-air'
 import { airMessage, checkHourlyLimit } from '../say'
 import { changeSource } from '../source'
-import { levelFields, parseSource, sourceSchema, stationOfUser, userById } from '../stations'
+import { levelFields, parseSource, sourceSchema, stationOfUser, streamUrl, userById } from '../stations'
 import { assertDiskFree } from '../uploads'
 
 export const claudeSessionSchema = z
@@ -35,10 +37,6 @@ const sayBody = z.object({
   // the Claude Code session that sends this: voice replies to the message are handed back to it (GET /api/replies)
   claude_session: claudeSessionSchema.optional(),
 })
-
-export function listenUrl(config: { publicUrl: string }, id: string, token: string) {
-  return `${config.publicUrl}/stream/${id}.mp3?k=${token}`
-}
 
 export const AUDIO_EXT = new Set(['.mp3', '.wav', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.aac'])
 const MAX_FIELD = 4000
@@ -126,7 +124,7 @@ export async function receiveUpload(
 }
 
 export function apiRoutes(deps: FullDeps) {
-  const { db, config, icecast, limiter, media, airing } = deps
+  const { db, config, limiter, media } = deps
   const api = new Hono<AppEnv>()
   // agent routes only; the browser routes (/api/auth, /api/app, /api/admin) are mounted before this router
   // JSON only: 64 KB (checked before anything is read)
@@ -156,15 +154,15 @@ export function apiRoutes(deps: FullDeps) {
     const user = userById(db, c.get('auth').userId)
     const st = user && stationOfUser(db, user.id)
     if (!user || !st) throw new HttpError(404, 'no_station', 'No station for this user')
-    const [up, ls, title] = await Promise.all([icecast.isUp(st.id), deps.listeners.observe(st.id), icecast.title?.(st.id) ?? null])
-    const file = airing.current(st.id)
+    const now = await onAirNow(deps, st.id, deps.listeners.observe(st.id))
+    const ls = now.listeners
     return c.json({
-      up: up === true,
+      up: now.up,
       listeners: ls.listeners ?? 0,
       // somebody listens now or was seen within the last 180 s (a player reconnecting): messages are still sent, and held until they are back
       listening: ls.recentlyListening,
       reconnecting: (ls.listeners ?? 0) === 0 && ls.recentlyListening,
-      title: file ? file.title : title,
+      title: now.title,
       // what the agent skill needs to write the summary
       lang: user.lang,
       speakSession: user.speakSession,
@@ -178,7 +176,7 @@ export function apiRoutes(deps: FullDeps) {
         duckDb: st.duckDb,
         ...levelFields(st),
         chime: st.chime,
-        listenUrl: listenUrl(config, st.id, st.listenToken),
+        listenUrl: streamUrl(config, st.id, st.listenToken),
       },
     })
   })
@@ -237,8 +235,8 @@ export function apiRoutes(deps: FullDeps) {
     // the upload, its conversion and the clip need room: refused before anything is written when the disk is nearly full
     assertDiskFree(config.dataDir, declaredBytes(c.req.raw) * 2)
     const up = await receiveUpload(c.req.raw, uploadDir, maxBytes)
-    const clipsDir = join(config.sharedDir, 'clips')
-    const out = join(clipsDir, `${newId()}.mp3`)
+    const clipsPath = clipsDir(config)
+    const out = join(clipsPath, `${newId()}.mp3`)
     let introClip: string | null = null
     try {
       let durationSec: number
@@ -280,7 +278,7 @@ export function apiRoutes(deps: FullDeps) {
           note = 'intro_failed'
         }
       }
-      mkdirSync(clipsDir, { recursive: true })
+      mkdirSync(clipsPath, { recursive: true })
       await media.makeTrack({ input: up.file, intro: introClip, out })
 
       const id = newId()
