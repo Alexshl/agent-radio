@@ -51,6 +51,11 @@ function make(sessionOn = true) {
 }
 
 describe('diag flags', () => {
+  it('both flags are off by default', () => {
+    expect(FLAGS_DEFAULT_ON).toBe(false)
+    expect(diagEnabled('', store())).toBe(false)
+    expect(resumeOnActiveEnabled('', store())).toBe(false)
+  })
   it('?diag=1 sets the flag, ?diag=0 clears it, the stored flag works alone', () => {
     const s = store()
     expect(diagEnabled('', s)).toBe(FLAGS_DEFAULT_ON)

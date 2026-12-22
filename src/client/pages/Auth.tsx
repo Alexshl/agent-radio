@@ -56,10 +56,11 @@ export function Login() {
   const [password, setPassword] = useState('')
   const login = useMutation({
     mutationFn: () => post<{ user: Me }>('/auth/login', { email, password }),
-    onSuccess: (r) => {
+    // a failed handoff makes the mutation fail: the error is shown like a failed sign-in
+    onSuccess: async (r) => {
       qc.clear()
       qc.setQueryData(['me'], r.user)
-      if (fromApp()) void appHandoff()
+      if (fromApp()) await appHandoff()
       else nav('/')
     },
   })
@@ -71,10 +72,11 @@ export function Login() {
       const response = await startAuthentication({ optionsJSON })
       return post<{ user: Me }>('/auth/passkey/login', { response })
     },
-    onSuccess: (r) => {
+    // a failed handoff makes the mutation fail: the error is shown like a failed sign-in
+    onSuccess: async (r) => {
       qc.clear()
       qc.setQueryData(['me'], r.user)
-      if (fromApp()) void appHandoff()
+      if (fromApp()) await appHandoff()
       else nav('/')
     },
   })
@@ -182,10 +184,11 @@ export function AcceptLink() {
   const mismatch = confirm.length > 0 && confirm !== password
   const accept = useMutation({
     mutationFn: () => post<{ user: Me }>(`/auth/link/${encodeURIComponent(token)}`, { name: name || undefined, password }),
-    onSuccess: (r) => {
+    // a failed handoff makes the mutation fail: the error is shown like a failed sign-in
+    onSuccess: async (r) => {
       qc.clear()
       qc.setQueryData(['me'], r.user)
-      if (fromApp()) void appHandoff()
+      if (fromApp()) await appHandoff()
       else nav('/')
     },
   })

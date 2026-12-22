@@ -658,6 +658,8 @@ export class PlayerController {
   pause() {
     if (!this.state.current) return
     this.clearRetry()
+    // the pending play() is cancelled: its AbortError (and a late success) must not drop, reconnect, toast or start the audio again
+    this.token++
     this.audio.pause()
     this.set({ playing: false, loading: false, reconnecting: false })
   }

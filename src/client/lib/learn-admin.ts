@@ -26,3 +26,8 @@ export function mergeSongs<T extends { trackId: string }>(pages: T[][]): T[] {
 
 // notes of a song: 'ru, uk'
 export const noteLangs = (notes: { lang: string }[]) => notes.map((n) => n.lang).join(', ')
+
+// The prompt field follows the server's prompt only while it has no unsaved edits (a change of another setting must not reset it).
+export function syncPromptText(text: string, lastServer: string | null, server: string): string {
+  return lastServer === null || text === lastServer ? server : text
+}

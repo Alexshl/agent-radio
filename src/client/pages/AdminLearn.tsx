@@ -7,7 +7,7 @@ import { ErrorBox, Loading, Switch, useErrorToast } from '../components/ui'
 import { LANGS, LANG_NAMES, S } from '../i18n'
 import type { Lang } from '../i18n'
 import { fmtDate } from '../lib/format'
-import { bulkPercent, mergeSongs, noteLangs, placeholderChip } from '../lib/learn-admin'
+import { bulkPercent, mergeSongs, noteLangs, placeholderChip, syncPromptText } from '../lib/learn-admin'
 
 interface PromptState {
   prompt: string
@@ -94,9 +94,13 @@ function PromptCard({ onPrompt }: { onPrompt: (text: string) => void }) {
   const q = useQuery({ queryKey: ['admin-learn-prompt'], queryFn: () => get<PromptState>('/admin/learn/prompt') })
   const [text, setText] = useState('')
   const [showDefault, setShowDefault] = useState(false)
+  const serverPrompt = q.data?.prompt
+  const lastServer = useRef<string | null>(null)
   useEffect(() => {
-    if (q.data) setText(q.data.prompt)
-  }, [q.data])
+    if (serverPrompt === undefined) return
+    setText((t) => syncPromptText(t, lastServer.current, serverPrompt))
+    lastServer.current = serverPrompt
+  }, [serverPrompt])
   useEffect(() => onPrompt(text), [text, onPrompt])
   const done = (d: PromptState) => qc.setQueryData(['admin-learn-prompt'], d)
   const save = useMutation({
@@ -107,7 +111,14 @@ function PromptCard({ onPrompt }: { onPrompt: (text: string) => void }) {
     },
     onError: fail,
   })
-  const reset = useMutation({ mutationFn: () => del<PromptState>('/admin/learn/prompt'), onSuccess: done, onError: fail })
+  const reset = useMutation({
+    mutationFn: () => del<PromptState>('/admin/learn/prompt'),
+    onSuccess: (d) => {
+      done(d)
+      setText(d.prompt)
+    },
+    onError: fail,
+  })
   const fresh = useMutation({
     mutationFn: (v: boolean) => put<PromptState>('/admin/learn/prompt', { alwaysFresh: v }),
     onSuccess: (d) => qc.setQueryData(['admin-learn-prompt'], { ...d, prompt: q.data?.prompt ?? d.prompt }),

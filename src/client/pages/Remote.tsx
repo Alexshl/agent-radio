@@ -187,7 +187,7 @@ function ReplaySection({ r }: { r: Radio }) {
     onSettled: () => setPending(null),
   })
   const none = r.messages.length === 0
-  const recent = useRecent(r.messages)
+  const recent = useRecent(r.messages, replyActive)
   const counts = [1, 2, 3] as const
   return (
     <section className="stack" style={{ gap: 10 }}>

@@ -1,5 +1,6 @@
 import type { KeyboardEvent, ReactNode } from 'react'
 import { useState } from 'react'
+import { pickRecent, RECENT_SHOWN } from '../lib/recent'
 import { useToast } from './Toast'
 import { ApiError } from '../api/client'
 import { errorText, S } from '../i18n'
@@ -124,12 +125,11 @@ export function PageHead({ title, sub, actions }: { title: string; sub?: ReactNo
   )
 }
 
-export const RECENT_SHOWN = 3
-
 // "Recent messages": the first RECENT_SHOWN, the rest (the server sends up to 10) behind a toggle. The state is per list (per page).
-export function useRecent<T>(items: T[]) {
+// `keepId`: the message with a voice reply in progress stays in the list (see lib/recent.ts).
+export function useRecent<T extends { id: string }>(items: T[], keepId: string | null = null) {
   const [open, setOpen] = useState(false)
-  const shown = open ? items : items.slice(0, RECENT_SHOWN)
+  const shown = pickRecent(items, open, keepId)
   const toggle =
     items.length > RECENT_SHOWN ? (
       <button

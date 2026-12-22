@@ -68,6 +68,15 @@ function UserMenu() {
           <KeyRound size={15} aria-hidden="true" />
           {S.security.menu}
         </Link>
+        {me.role === 'admin' && (
+          // the side rail with this link is hidden on phones
+          <div className="m-only" style={{ flexDirection: 'column' }}>
+            <Link className="dd-i" to="/admin" onClick={() => setOpen(false)}>
+              <Shield size={15} aria-hidden="true" />
+              {S.nav.admin}
+            </Link>
+          </div>
+        )}
         <div className="dd-sep" />
         <LanguageSwitch variant="menu" />
         <div className="dd-sep" />

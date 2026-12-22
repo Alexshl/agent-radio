@@ -1,5 +1,5 @@
-// "Быстрые команды iPhone": a control token and ready URLs for the Shortcuts app ("Get Contents of URL"). The secret is shown once, right
-// after it is created; the server keeps only its hash.
+// "Быстрые команды iPhone": a control token and ready URLs for the Shortcuts app ("Get Contents of URL"). The secret is shown right after it is
+// created and on request (reveal): the server keeps it in its secret store, so it can be shown again.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleCheck, Copy, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
@@ -29,7 +29,7 @@ export function ShortcutsCard() {
     queryFn: () => get<{ folders: { path: string }[]; total: number }>('/app/library/folders'),
   })
   const info = useQuery({ queryKey: ['control-token'], queryFn: () => get<{ token: ControlTokenInfo | null }>('/app/control-token') })
-  // the secret exists only here, right after create / regenerate
+  // the secret lives only here (in memory of the page): set after create / regenerate / reveal, never stored in the browser
   const [secret, setSecret] = useState<string | null>(null)
 
   const issue = useMutation({
