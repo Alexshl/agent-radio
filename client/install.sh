@@ -167,7 +167,8 @@ real = os.path.realpath(path)
 if os.path.exists(real):
     shutil.copy2(real, path + ".agent-radio.bak")
 tmp = real + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
+# 600 from the start: the file may hold tokens, it must not be readable by others even for a moment
+with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
     f.write(text)
 if os.path.exists(real):
     os.chmod(tmp, stat.S_IMODE(os.stat(real).st_mode))
