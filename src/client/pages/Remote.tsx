@@ -375,8 +375,6 @@ function SourceSection({ r }: { r: Radio }) {
 
 // quick "learn a language" switch (the frequency and the rest stay in the radio settings)
 function LearnQuick({ r }: { r: Radio }) {
-  const _qc = useQueryClient()
-  const _fail = useErrorToast()
   const l = r.learn
   const save = useSaveSettings<{ learnMode: boolean }>()
   const blocked = !l.mode && (!l.available || !l.configured)

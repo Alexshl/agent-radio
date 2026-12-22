@@ -1,16 +1,13 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { Mic, Music, Speech } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Radio } from '../../api/types'
-import { Switch, useErrorToast } from '../../components/ui'
+import { Switch } from '../../components/ui'
 import { S } from '../../i18n'
 import { fmtDb } from '../../lib/format'
 import { useSaveSettings } from '../../lib/use-save-settings'
 
 // The Levels block: voice level, music (on/off switch + level) and conversation mode (wait for a voice reply). Shared by the radio page and the remote.
 export function LevelsBlock({ r, idPrefix }: { r: Radio; idPrefix: string }) {
-  const _qc = useQueryClient()
-  const _fail = useErrorToast()
   const save = useSaveSettings({ alsoLive: true })
   const musicOn = r.station.musicOn
   const icon = { size: 20, 'aria-hidden': true as const, style: { flex: 'none' as const, color: 'var(--brand-primary)' } }
