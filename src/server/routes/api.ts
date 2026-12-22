@@ -17,6 +17,7 @@ import { newId, nowIso } from '../lib/ids'
 import { getSetting } from '../lib/settings'
 import { emitLive } from '../live'
 import { MAX_WAIT_SEC, waitReplies } from '../replies'
+import { onAirNow } from '../on-air'
 import { airMessage, checkHourlyLimit } from '../say'
 import { changeSource } from '../source'
 import { levelFields, parseSource, sourceSchema, stationOfUser, userById } from '../stations'
@@ -126,7 +127,7 @@ export async function receiveUpload(
 }
 
 export function apiRoutes(deps: FullDeps) {
-  const { db, config, icecast, limiter, media, airing } = deps
+  const { db, config, limiter, media } = deps
   const api = new Hono<AppEnv>()
   // agent routes only; the browser routes (/api/auth, /api/app, /api/admin) are mounted before this router
   // JSON only: 64 KB (checked before anything is read)
@@ -156,15 +157,15 @@ export function apiRoutes(deps: FullDeps) {
     const user = userById(db, c.get('auth').userId)
     const st = user && stationOfUser(db, user.id)
     if (!user || !st) throw new HttpError(404, 'no_station', 'No station for this user')
-    const [up, ls, title] = await Promise.all([icecast.isUp(st.id), deps.listeners.observe(st.id), icecast.title?.(st.id) ?? null])
-    const file = airing.current(st.id)
+    const now = await onAirNow(deps, st.id, deps.listeners.observe(st.id))
+    const ls = now.listeners
     return c.json({
-      up: up === true,
+      up: now.up,
       listeners: ls.listeners ?? 0,
       // somebody listens now or was seen within the last 180 s (a player reconnecting): messages are still sent, and held until they are back
       listening: ls.recentlyListening,
       reconnecting: (ls.listeners ?? 0) === 0 && ls.recentlyListening,
-      title: file ? file.title : title,
+      title: now.title,
       // what the agent skill needs to write the summary
       lang: user.lang,
       speakSession: user.speakSession,

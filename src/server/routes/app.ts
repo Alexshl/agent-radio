@@ -29,6 +29,7 @@ import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, clipSeconds, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
+import { onAirNow } from '../on-air'
 import { skipNext, skipPrevious } from '../skip'
 import { assertOwnUrlAllowed, changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
@@ -87,7 +88,7 @@ export function listenLinks(config: FullDeps['config'], st: StationRow) {
 }
 
 export function appRoutes(deps: FullDeps) {
-  const { db, config, engine, icecast, registry, library, airing } = deps
+  const { db, config, engine, icecast, registry, library } = deps
   const r = new Hono<AppEnv>()
   r.use('*', csrfGuard(config))
   r.use('*', requireSession(db))
@@ -209,13 +210,12 @@ export function appRoutes(deps: FullDeps) {
   // polled while the page is open
   r.get('/live', async (c) => {
     const st = stationOf(c.get('user').id)
-    const [up, listeners, title] = await Promise.all([icecast.isUp(st.id), icecast.listeners(st.id), icecast.title?.(st.id) ?? null])
-    const file = airing.current(st.id)
+    const now = await onAirNow(deps, st.id, icecast.listeners(st.id))
     return c.json({
-      up: up === true,
-      listeners: (listeners ?? 0) + deps.devices.count(st.userId),
-      title: file ? file.title : title,
-      file: !!file,
+      up: now.up,
+      listeners: (now.listeners ?? 0) + deps.devices.count(st.userId),
+      title: now.title,
+      file: now.file,
     })
   })
 
