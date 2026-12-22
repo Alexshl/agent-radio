@@ -30,7 +30,7 @@ import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, clipSeconds, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
 import { skipNext, skipPrevious } from '../skip'
-import { changeSource } from '../source'
+import { assertOwnUrlAllowed, changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
 import { assertDiskFree, assertMayUpload, assertQuota, INCOMING_DIR, ingestFile, UPLOAD_EXT, UPLOAD_MAX_MB, uploadPolicy } from '../uploads'
 import { checkReachable } from './admin'
@@ -244,10 +244,7 @@ export function appRoutes(deps: FullDeps) {
     deps.checkLimiter.check(user.id)
     const body = z.object({ url: z.string().max(2000) }).safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body')
-    const isPreset = !!db.select().from(presets).where(eq(presets.url, body.data.url)).get()
-    if (!isPreset && user.role !== 'admin' && !getSetting(db, 'allowOwnUrls')) {
-      throw new HttpError(403, 'own_urls_disabled', 'Own stream links are switched off by the administrator')
-    }
+    assertOwnUrlAllowed(deps, user, body.data.url)
     const r = await checkReachable(body.data.url, { resolver: deps.resolver, transport: deps.transport })
     return c.json({ status: r.status === 'slow' ? 'ok' : r.status })
   })
