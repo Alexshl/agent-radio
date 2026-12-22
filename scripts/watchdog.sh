@@ -340,7 +340,8 @@ fi
 last_tts=$(get tts checked_at)
 if [ -n "$(sim_result tts)" ] || [ $((NOW - last_tts)) -ge "$TTS_EVERY" ]; then
   # the time is recorded only after a pass: a failing voice check is run again on the next pass
-  if run_check tts check_tts app; then put tts checked_at "$NOW"; else status=1; fi
+  # and the app is restarted for it at most once per TTS_EVERY: a voice that stays broken must not restart the app every few minutes
+  if HEAL_EVERY=$TTS_EVERY run_check tts check_tts app; then put tts checked_at "$NOW"; else status=1; fi
 fi
 # the key of the AI model: only when the app answers, its own pace
 if [ -n "$(sim_result llm)" ] || { [ $status -eq 0 ] && [ $((NOW - $(get llm checked_at))) -ge "$LLM_EVERY" ]; }; then

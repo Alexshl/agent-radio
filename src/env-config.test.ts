@@ -36,7 +36,6 @@ const NOT_IN_COMPOSE: Record<string, string> = {
   CLIENT_FILES_DIR: 'default ./client is where the image puts the files',
   FFMPEG_BIN: 'the image has ffmpeg in PATH',
   FFPROBE_BIN: 'the image has ffprobe in PATH',
-  TTS_PROVIDER: 'unused: piper is the only built-in provider, the setting is not offered',
 }
 
 describe('env variables: config.ts, compose.yaml, .env.example', () => {
