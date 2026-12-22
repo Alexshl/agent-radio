@@ -54,6 +54,22 @@ describe('watchdog', () => {
     expect(sent()).toHaveLength(2)
   })
 
+  it('passes that were cut off: an alert after 5 in a row, "recovered" when one finishes, their temp files are removed', () => {
+    const state = join(dir, 'state')
+    mkdirSync(state, { recursive: true })
+    writeFileSync(join(state, 'pass.unfinished'), '4\n')
+    writeFileSync(join(state, 'lo.abc123'), 'x')
+    pass(['app=ok'])
+    expect(sent()).toEqual([])
+    expect(existsSync(join(state, 'lo.abc123'))).toBe(false)
+    expect(readFileSync(join(state, 'pass.unfinished'), 'utf8').trim()).toBe('0')
+    writeFileSync(join(state, 'pass.unfinished'), '5\n')
+    pass(['app=ok'], { now: 1_000_060 })
+    expect(sent()).toHaveLength(2)
+    expect(sent()[0]).toMatch(/PROBLEM: 5 watchdog passes in a row were cut off/)
+    expect(sent()[1]).toMatch(/RECOVERED: the watchdog finishes/)
+  })
+
   it('a single failed pass between good ones never alerts', () => {
     pass(['stream=fail'])
     pass(['stream=ok'], { now: 1_000_060 })

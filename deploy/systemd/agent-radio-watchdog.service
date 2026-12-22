@@ -6,5 +6,6 @@ Type=oneshot
 # WATCHDOG_REPO, WATCHDOG_PROJECT, WATCHDOG_ALERT_CMD ... come from this file (see README "Watchdog")
 EnvironmentFile=%h/.config/agent-radio/watchdog.env
 ExecStart=/bin/bash -c 'exec "$WATCHDOG_REPO/scripts/watchdog.sh"'
-TimeoutStartSec=55
+# a loaded host needs longer than the usual 30 s; the next pass simply starts later (a killed pass checks nothing)
+TimeoutStartSec=240
 Nice=10

@@ -24,6 +24,8 @@
 # sent: it is tried again on the next pass. Flapping: a new problem within 30 minutes of the last alert waits until that alert is 5 minutes old
 # and may be announced once more in that window, so recovery + new failure costs at most one extra alert.
 #
+# Blind watchdog: 5 passes in a row that were killed before their end give an alert of their own.
+#
 # Environment:
 #   WATCHDOG_REPO         checkout that holds compose.yaml (and .env) of the stack      (default: the checkout this script is in)
 #   WATCHDOG_PROJECT      compose project                                               (default: agent-radio)
@@ -150,6 +152,8 @@ flock -n 9 || {
   log 'another pass is still running'
   exit 0
 }
+# leftovers of passes that were killed (the lock is ours, nobody else uses them)
+rm -f "$STATE"/lo.?????? "$STATE"/db.??????
 
 PORT=$(sed -n 's/^PORT=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
 BITRATE=$(sed -n 's/^STREAM_BITRATE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | tr -dc '0-9')
@@ -280,6 +284,15 @@ alert_problem() { # <name> <text>
   put "$name" extras "$extras"
 }
 
+# A pass that is killed (systemd's TimeoutStartSec, a host that hangs) checks nothing and alerts nobody. So every pass first counts itself as
+# unfinished and clears the count at its end; after BLIND_AFTER unfinished passes in a row the next one says that nobody is watching.
+BLIND_AFTER=5
+unfinished=$(get pass unfinished)
+put pass unfinished $((unfinished + 1))
+if [ "$unfinished" -ge "$BLIND_AFTER" ]; then
+  alert_problem pass "PROBLEM: $unfinished watchdog passes in a row were cut off before they finished (is this host or the Docker host overloaded?): the radio is not being checked"
+fi
+
 # one problem: run its check, keep the counters, alert, then heal
 HEALED=""
 run_check() { # <name> <check fn> <heal services...>
@@ -347,5 +360,10 @@ fi
 if [ -n "$(sim_result llm)" ] || { [ $status -eq 0 ] && [ $((NOW - $(get llm checked_at))) -ge "$LLM_EVERY" ]; }; then
   if ALERT_EVERY=43200 run_check llm check_llm; then put llm checked_at "$NOW"; else status=1; fi
 fi
+if [ -f "$STATE/pass.alerted_at" ]; then
+  alert 'RECOVERED: the watchdog finishes its passes again' || true
+  rm -f "$STATE/pass.alerted_at"
+fi
+put pass unfinished 0
 [ $status -eq 0 ] && log 'all checks passed'
 exit $status
