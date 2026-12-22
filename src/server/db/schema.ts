@@ -122,7 +122,8 @@ export const messages = sqliteTable(
     claudeSession: text('claude_session'),
     createdAt: text('created_at').notNull(),
   },
-  (t) => [index('messages_user_created').on(t.userId, t.createdAt)],
+  // status: the delivery tick looks for the open messages every 2 s
+  (t) => [index('messages_user_created').on(t.userId, t.createdAt), index('messages_status').on(t.status)],
 )
 
 // Voice replies to a Claude Code session: dictated in the browser, transcribed, fetched by a hook of that session (GET /api/replies).
@@ -151,7 +152,7 @@ export const replies = sqliteTable(
     createdAt: text('created_at').notNull(),
     deliveredAt: text('delivered_at'),
   },
-  (t) => [index('replies_session_status').on(t.claudeSession, t.status)],
+  (t) => [index('replies_session_status').on(t.claudeSession, t.status), index('replies_message').on(t.messageId)],
 )
 
 // Journal of routing decisions: data for tuning the threshold and for few-shot examples.
@@ -176,7 +177,7 @@ export const routeLog = sqliteTable(
     correctedTo: text('corrected_to'),
     createdAt: text('created_at').notNull(),
   },
-  (t) => [index('route_log_user').on(t.userId, t.createdAt)],
+  (t) => [index('route_log_user').on(t.userId, t.createdAt), index('route_log_reply').on(t.replyId)],
 )
 
 // Browser sessions: only sha256 of the cookie token is stored.
@@ -290,7 +291,8 @@ export const playlistTracks = sqliteTable(
       .references(() => tracks.id, { onDelete: 'cascade' }),
     position: integer('position').notNull(),
   },
-  (t) => [uniqueIndex('playlist_tracks_pos').on(t.playlistId, t.position)],
+  // track: deleting a track cascades through its playlist rows
+  (t) => [uniqueIndex('playlist_tracks_pos').on(t.playlistId, t.position), index('playlist_tracks_track').on(t.trackId)],
 )
 
 // Passkeys (WebAuthn): the public key of a credential, base64url. The credential id is what the browser sends to find the row.
