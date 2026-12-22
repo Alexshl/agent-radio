@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Config } from '../config'
+import { type Config, clipsDir } from '../config'
 import type { Db } from '../db/client'
 import { newId } from '../lib/ids'
 import { runProcess } from '../lib/run-process'
@@ -148,7 +148,7 @@ export class TtsService {
     const work = await mkdtemp(join(tmpdir(), 'tts-'))
     try {
       const speech = await this.synthesize(req, join(work, 'speech'))
-      const dir = join(this.config.sharedDir, 'clips')
+      const dir = clipsDir(this.config)
       mkdirSync(dir, { recursive: true })
       const out = join(dir, `${newId()}.mp3`)
       const voiceChain = VOICE_CHAIN

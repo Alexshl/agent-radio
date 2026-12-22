@@ -99,3 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
   }
 }
+
+// Generated speech clips and converted uploads live in <shared>/clips: the app writes them, the engine plays them (it sees the volume under its own path)
+export const clipsDir = (config: Pick<Config, 'sharedDir'>) => `${config.sharedDir}/clips`
+export const engineClipPath = (config: Pick<Config, 'engineSharedDir'>, file: string) => `${config.engineSharedDir}/clips/${file}`

@@ -9,7 +9,7 @@
 // always (route 'engine', or 'both' when devices are present too; its status follows the engine). With only devices present it is not
 // pushed to the engine (route 'device'): onair -> a device reports "started" -> playing -> "played" -> aired; no start within
 // START_TIMEOUT_MS -> offered once more -> failed (not_started); every device gone before the start -> back to waiting (within HOLD_MS).
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import { and, eq, inArray, isNull, ne } from 'drizzle-orm'
 import type { Db } from './db/client'
 import { messages, replies, stations } from './db/schema'
@@ -19,6 +19,7 @@ import { emitLive } from './live'
 import { introActive } from './learn/plays'
 import { LISTENER_GRACE_MS, type ListenerState } from './listeners'
 import { stationById } from './stations'
+import { engineClipPath } from './config'
 
 export const HOLD_MS = LISTENER_GRACE_MS
 export const START_TIMEOUT_MS = 30_000
@@ -97,7 +98,7 @@ export class Delivery {
   ) {}
 
   private clipFile(m: MessageRow) {
-    return join(this.deps.config.engineSharedDir, 'clips', basename(m.clipPath ?? ''))
+    return engineClipPath(this.deps.config, basename(m.clipPath ?? ''))
   }
 
   // hands the clip to the engine (voice queue or the track queue of an uploaded file); throws when the engine refuses

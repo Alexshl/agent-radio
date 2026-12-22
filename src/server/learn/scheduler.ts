@@ -19,6 +19,7 @@ import { LOST_AFTER_MS } from '../delivery'
 import type { SongPreparer } from './prepare'
 import { LEARN_EVERY, type LearnPlayRow, OPEN_STATUSES, closeOpenPlays, skipFlags } from './plays'
 import type { UserRow } from '../lib/auth'
+import { engineClipPath } from '../config'
 
 // a song queued longer ago than this and still "queued" in the engine: gone for good
 const STUCK_AFTER_MS = 30 * 60_000
@@ -279,7 +280,7 @@ export class LearnScheduler {
       if (row.introMsg && row.introClip && existsSync(row.introClip)) {
         try {
           const gain = Math.max(-24, Math.min(24, st.voiceGainDb - st.musicGainDb))
-          await engine.pushMusic(st.id, join(config.engineSharedDir, 'clips', basename(row.introClip)), row.introMsg, {
+          await engine.pushMusic(st.id, engineClipPath(config, basename(row.introClip)), row.introMsg, {
             title: title ?? introText(t),
             amplifyDb: gain,
           })

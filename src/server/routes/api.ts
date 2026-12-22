@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { clipsDir } from '../config'
 import { apiKeys, messages } from '../db/schema'
 import type { FullDeps } from '../deps'
 import type { AppEnv } from '../env'
@@ -234,8 +235,8 @@ export function apiRoutes(deps: FullDeps) {
     // the upload, its conversion and the clip need room: refused before anything is written when the disk is nearly full
     assertDiskFree(config.dataDir, declaredBytes(c.req.raw) * 2)
     const up = await receiveUpload(c.req.raw, uploadDir, maxBytes)
-    const clipsDir = join(config.sharedDir, 'clips')
-    const out = join(clipsDir, `${newId()}.mp3`)
+    const clipsPath = clipsDir(config)
+    const out = join(clipsPath, `${newId()}.mp3`)
     let introClip: string | null = null
     try {
       let durationSec: number
@@ -277,7 +278,7 @@ export function apiRoutes(deps: FullDeps) {
           note = 'intro_failed'
         }
       }
-      mkdirSync(clipsDir, { recursive: true })
+      mkdirSync(clipsPath, { recursive: true })
       await media.makeTrack({ input: up.file, intro: introClip, out })
 
       const id = newId()

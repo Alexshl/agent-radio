@@ -16,6 +16,7 @@ import { REPLAY_NOTE, ROUTING_NOTE, clipSeconds, speechOfMessage } from './say'
 import type { StationRow } from './stations'
 import { assertDiskFree } from './uploads'
 import type { UserRow } from './lib/auth'
+import { clipsDir } from './config'
 
 type MessageRow = typeof messages.$inferSelect
 
@@ -88,8 +89,8 @@ export async function replayMessages(
 
   const release = deps.userLock.acquire(user.id)
   try {
-    const clipsDir = join(config.sharedDir, 'clips')
-    mkdirSync(clipsDir, { recursive: true })
+    const clipsPath = clipsDir(config)
+    mkdirSync(clipsPath, { recursive: true })
     const ids: string[] = []
     let status: ReplayResult['status'] = 'aired'
     for (const m of picked) {
@@ -116,7 +117,7 @@ export async function replayMessages(
       }
       // its own name for the file: clip retention of the original must not pull the file from under the replay
       const id = newId()
-      const copy = join(clipsDir, `${id}.mp3`)
+      const copy = join(clipsPath, `${id}.mp3`)
       copyClip(clip, copy)
       db.insert(messages)
         .values({

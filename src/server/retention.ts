@@ -2,7 +2,7 @@
 import { readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { and, isNotNull, isNull, like, lt, sql } from 'drizzle-orm'
-import type { Config } from './config'
+import { type Config, clipsDir } from './config'
 import type { Db } from './db/client'
 import { invites, messages, replies, routeLog, sessions, tracks } from './db/schema'
 import { cleanupReplies } from './replies'
@@ -65,7 +65,7 @@ export function cleanup(db: Db, config: Config, now = Date.now()): CleanupResult
   db.delete(routeLog).where(lt(routeLog.createdAt, msgCutoff)).run()
 
   let clips = 0
-  const dir = join(config.sharedDir, 'clips')
+  const dir = clipsDir(config)
   try {
     for (const f of readdirSync(dir)) {
       const p = join(dir, f)
