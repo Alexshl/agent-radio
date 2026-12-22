@@ -322,6 +322,28 @@ describe('LearnScheduler', () => {
   })
 })
 
+describe('changing the playlist in learn mode', () => {
+  it('another playlist flushes the queue and closes the open plays; the same one saved again keeps them', async () => {
+    const { t, user, trackIds } = await ready()
+    const w = world(t)
+    await new LearnScheduler(t.deps, { now: w.clock, prep: READY }).tick()
+    const cookie = await login(t, 'u@x.io')
+    const open = () => rowsOf(t).filter((r) => ['planned', 'pushed', 'intro', 'playing'].includes(r.status))
+    expect(open()).toHaveLength(1)
+    const same = parseSource(t.db.select().from(stations).get()?.source ?? '') as { playlistId: string }
+    t.engine.flushMusic.mockClear()
+    const put = (playlistId: string) =>
+      t.req('/api/app/station/source', { cookie, method: 'PUT', json: { type: 'userplaylist', playlistId } })
+    expect((await put(same.playlistId)).status).toBe(200)
+    expect(t.engine.flushMusic).not.toHaveBeenCalled()
+    expect(open()).toHaveLength(1)
+    const b = createPlaylist(t.db, user.id, { name: 'B', orderMode: 'shuffle', trackIds })
+    expect((await put(b.id)).status).toBe(200)
+    expect(t.engine.flushMusic).toHaveBeenCalled()
+    expect(open()).toHaveLength(0)
+  })
+})
+
 describe('engineSpec', () => {
   it('learn off: the queue type with nothing pushed; learn on: the same spec (the app starts queueing songs)', async () => {
     const { t, user, station } = await ready({ on: false, order: 'ordered' })

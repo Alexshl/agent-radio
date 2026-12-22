@@ -40,6 +40,11 @@ export const DEFAULTS = {
   'routing.speak': true,
   // model calls made today (UTC day) and their tokens
   'learn.usage': { day: '', calls: 0, tokensIn: 0, tokensOut: 0 },
+  // calls made for the listener now (translation of a message, reply routing) are counted apart from the learn notes: the daily limit of all
+  // users and the share of one user, so one user cannot use up the translation of the others
+  'llm.dailyLiveCalls': 2000,
+  'llm.liveUserShare': 400,
+  'llm.liveUsage': { day: '', calls: 0, tokensIn: 0, tokensOut: 0, perUser: {} as Record<string, number> },
 }
 export type SettingKey = keyof typeof DEFAULTS
 

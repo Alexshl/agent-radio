@@ -12,7 +12,7 @@ import type { FullDeps } from './deps'
 import { HttpError, badRequest, notFound } from './lib/http'
 import { newId, nowIso } from './lib/ids'
 import { emitLive } from './live'
-import { REPLAY_NOTE, ROUTING_NOTE, spokenText } from './say'
+import { REPLAY_NOTE, ROUTING_NOTE, clipSeconds, speechOfMessage } from './say'
 import type { StationRow } from './stations'
 import { assertDiskFree } from './uploads'
 
@@ -97,14 +97,18 @@ export async function replayMessages(
       if (!clip) {
         try {
           clip = await tts.makeClip({
-            text: spokenText(user, m.session, m.spokenText ?? m.text),
+            text: await speechOfMessage(deps, user, m),
             voice: user.voice,
             lang: user.lang,
             chime: st.chime,
             rate: user.speechRate,
             userId: user.id,
           })
-          db.update(messages).set({ clipPath: clip, clipCreatedAt: nowIso() }).where(eq(messages.id, m.id)).run()
+          m.durationSec ??= await clipSeconds(deps, clip)
+          db.update(messages)
+            .set({ clipPath: clip, clipCreatedAt: nowIso(), durationSec: m.durationSec })
+            .where(eq(messages.id, m.id))
+            .run()
         } catch (e) {
           console.error('replay synthesize failed:', e instanceof Error ? e.message : e)
           throw new HttpError(502, 'tts_failed', 'Could not synthesize the message')

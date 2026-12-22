@@ -120,6 +120,20 @@ describe('LlmService', () => {
     expect((last[1].headers as Record<string, string>).authorization).toBe('Bearer sk-secret')
   })
 
+  it('maxTokens reaches the OpenAI-style providers (OpenAI under its new name), and is absent when not asked', async () => {
+    const { t, f, llm } = env(() => json({ choices: [{ message: { content: '{"ok":true}' } }] }))
+    const body = () => JSON.parse(String((f.mock.calls.at(-1) as unknown as [string, RequestInit])[1].body))
+    await llm.chatJson('s', 'u', schema, { maxTokens: 3000 })
+    expect(body()).toMatchObject({ max_tokens: 3000 })
+    await llm.chatJson('s', 'u', schema)
+    expect(body().max_tokens).toBeUndefined()
+    setSetting(t.db, 'learn.provider', 'openai')
+    await t.registry.secrets.put(llmSecretName('openai'), 'sk-secret')
+    await llm.chatJson('s', 'u', schema, { maxTokens: 3000 })
+    expect(body()).toMatchObject({ max_completion_tokens: 3000 })
+    expect(body().max_tokens).toBeUndefined()
+  })
+
   it('Anthropic style: x-api-key, version header, text blocks, web search tool only when asked', async () => {
     const { t, f, llm } = env(() =>
       json({ content: [{ type: 'text', text: '{"ok": true}' }], usage: { input_tokens: 5, output_tokens: 2 } }),
@@ -171,6 +185,27 @@ describe('LlmService', () => {
     await llm.chatJson('s', 'u', schema)
     await expect(llm.chatJson('s', 'u', schema)).rejects.toMatchObject({ code: 'cap' })
     expect(f).toHaveBeenCalledTimes(2)
+  })
+
+  it('live calls (translation, routing) have their own counter and per-user share; learn notes cannot use them up', async () => {
+    const { t, f, llm } = env(() =>
+      json({ choices: [{ message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 4, completion_tokens: 1 } }),
+    )
+    setSetting(t.db, 'learn.dailyLlmCalls', 1)
+    setSetting(t.db, 'llm.dailyLiveCalls', 3)
+    setSetting(t.db, 'llm.liveUserShare', 2)
+    await llm.chatJson('s', 'u', schema)
+    await expect(llm.chatJson('s', 'u', schema)).rejects.toMatchObject({ code: 'cap' })
+    // the learn cap is reached, live calls still work
+    await llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'a' })
+    await llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'a' })
+    await expect(llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'a' })).rejects.toMatchObject({ code: 'cap' })
+    // another user still has a share, until the total is used
+    await llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'b' })
+    await expect(llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'b' })).rejects.toMatchObject({ code: 'cap' })
+    expect(f).toHaveBeenCalledTimes(4)
+    expect(llm.usage()).toMatchObject({ calls: 1, cap: 1 })
+    expect(llm.liveUsage()).toMatchObject({ calls: 3, cap: 3, userShare: 2, tokensIn: 12 })
   })
 
   it('error messages do not carry keys; wrong JSON shape is bad_json', async () => {

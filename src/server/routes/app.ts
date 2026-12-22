@@ -28,7 +28,7 @@ import { announceText } from '../routing/phrases'
 import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
-import { airMessage, notReplay, ROUTING_NOTE, spokenText } from '../say'
+import { airMessage, clipSeconds, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
 import { skipNext, skipPrevious } from '../skip'
 import { changeSource } from '../source'
 import { createPron, deletePron, listPron, pronBody, pronPatch, pronView, updatePron } from '../tts/pronunciation-store'
@@ -464,7 +464,7 @@ export function appRoutes(deps: FullDeps) {
     const declared = Number(c.req.header('content-length') ?? 0)
     if (declared > 0) assertQuota(deps, user, declared)
     // one upload / conversion per user at a time
-    const release = deps.userLock.acquire(user.id)
+    const release = deps.uploadLock.acquire(user.id)
     try {
       const up = await receiveUpload(c.req.raw, join(config.musicDir, INCOMING_DIR), UPLOAD_MAX_MB * 1024 * 1024, UPLOAD_EXT)
       return c.json({ track: await ingestFile(deps, user, up.file, up.filename) }, 201)
@@ -558,7 +558,7 @@ export function appRoutes(deps: FullDeps) {
     const m = ownMessage(user.id, c.req.param('id'))
     if (m.type !== 'voice') throw badRequest('not_voice', 'Only spoken messages can be synthesized')
     if (m.clipPath && existsSync(m.clipPath)) return c.json({ ok: true })
-    const text = spokenText(user, m.session, m.text)
+    const text = await speechOfMessage(deps, user, m)
     try {
       const clip = await deps.tts.makeClip({
         text,
@@ -568,7 +568,10 @@ export function appRoutes(deps: FullDeps) {
         rate: user.speechRate,
         userId: user.id,
       })
-      db.update(messages).set({ clipPath: clip, clipCreatedAt: nowIso() }).where(eq(messages.id, m.id)).run()
+      db.update(messages)
+        .set({ clipPath: clip, clipCreatedAt: nowIso(), durationSec: m.durationSec ?? (await clipSeconds(deps, clip)) })
+        .where(eq(messages.id, m.id))
+        .run()
       emitLive(user.id, 'messages')
     } catch (e) {
       console.error('synthesize failed:', e instanceof Error ? e.message : e)
@@ -634,7 +637,7 @@ export function appRoutes(deps: FullDeps) {
       replyId: row.id,
       text: row.text,
       source: { client: 'web', via: 'button' },
-      classify: deps.llm.configured() ? llmClassifier(deps.llm) : undefined,
+      classify: deps.llm.configured() ? llmClassifier(deps.llm, user.id) : undefined,
     })
     // cancelled or expired while the model was thinking: it stays so
     if (res.status === 'gone') return { id: row.id, status: 'cancelled', text: row.text, error: null }

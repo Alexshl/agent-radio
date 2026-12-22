@@ -22,6 +22,7 @@ import { LLM_LABEL, LLM_PROVIDERS, LlmError, type LlmProvider, isLlmProvider, ll
 import { learnAdminRoutes } from './admin-learn'
 import { secretName } from '../tts/registry'
 import { DEFAULT_LANGS, cap, filterLangs } from '../tts/piper-catalog'
+import { APP_VERSION } from '../version'
 import { PIPER_DEFAULT_BY_LANG, PROVIDER_IDS, PROVIDER_LABEL, type ProviderId } from '../tts/voices'
 
 const providerBody = z.object({
@@ -55,6 +56,18 @@ const presetBody = z.object({
   description: z.string().trim().max(300).default(''),
   url: z.url({ protocol: /^https?$/ }).max(2000),
 })
+
+// the sample of "test the voice", one per interface language
+const VOICE_SAMPLE: Record<string, string> = {
+  uk: 'Привіт! Це перевірка голосу.',
+  ru: 'Привет! Это проверка голоса.',
+  en: 'Hello! This is a voice check.',
+  lv: 'Sveiki! Šī ir balss pārbaude.',
+  et: 'Tere! See on hääle kontroll.',
+  lt: 'Sveiki! Tai balso patikrinimas.',
+  de: 'Hallo! Das ist ein Stimmtest.',
+  sv: 'Hej! Det här är ett rösttest.',
+}
 
 export type Reachability = { status: 'ok' | 'slow' | 'down' | 'blocked'; ms: number | null }
 
@@ -104,7 +117,7 @@ export function adminRoutes(deps: FullDeps) {
     const out = await Promise.all(
       rows.map(async (u) => {
         const st = sts.get(u.id)
-        const listeners = st ? ((await icecast.listeners(st.id)) ?? 0) : 0
+        const listeners = st ? ((await deps.listeners.listeners(st.id)) ?? 0) : 0
         return {
           id: u.id,
           name: u.name,
@@ -202,7 +215,7 @@ export function adminRoutes(deps: FullDeps) {
   // ---- TTS ----
 
   r.get('/tts', (c) => {
-    const defaultVoice = getSetting(db, 'defaultVoice') ?? registry.defaultVoiceKey('uk')
+    const defaultVoice = getSetting(db, 'defaultVoice') ?? registry.defaultVoiceKey(config.ttsLang)
     const byLang = getSetting(db, 'defaultVoiceByLang')
     return c.json({
       providers: PROVIDER_IDS.filter((id) => id !== 'local' && id !== 'remote').map((id) => ({
@@ -235,6 +248,9 @@ export function adminRoutes(deps: FullDeps) {
     webSearch: getSetting(db, 'learn.webSearch'),
     dailyLimit: getSetting(db, 'learn.dailyLlmCalls'),
     usage: llm.usage(),
+    liveDailyLimit: getSetting(db, 'llm.dailyLiveCalls'),
+    liveUserShare: getSetting(db, 'llm.liveUserShare'),
+    liveUsage: llm.liveUsage(),
     localUrl: llm.baseUrl('local'),
     providers: LLM_PROVIDERS.map((id) => ({ id, label: LLM_LABEL[id], hasKey: llm.hasKey(id), configured: llm.configured(id) })),
   })
@@ -248,6 +264,8 @@ export function adminRoutes(deps: FullDeps) {
         model: z.string().trim().min(1).max(200).optional(),
         webSearch: z.boolean().optional(),
         dailyLimit: z.number().int().min(0).max(1_000_000).optional(),
+        liveDailyLimit: z.number().int().min(0).max(1_000_000).optional(),
+        liveUserShare: z.number().int().min(0).max(1_000_000).optional(),
         localUrl: z
           .url({ protocol: /^https?$/ })
           .max(500)
@@ -260,6 +278,8 @@ export function adminRoutes(deps: FullDeps) {
     if (b.model) setSetting(db, 'learn.model', b.model)
     if (b.webSearch !== undefined) setSetting(db, 'learn.webSearch', b.webSearch)
     if (b.dailyLimit !== undefined) setSetting(db, 'learn.dailyLlmCalls', b.dailyLimit)
+    if (b.liveDailyLimit !== undefined) setSetting(db, 'llm.dailyLiveCalls', b.liveDailyLimit)
+    if (b.liveUserShare !== undefined) setSetting(db, 'llm.liveUserShare', b.liveUserShare)
     if (b.localUrl) setSetting(db, 'learn.localUrl', b.localUrl.replace(/\/+$/, ''))
     return c.json(llmState())
   })
@@ -289,7 +309,7 @@ export function adminRoutes(deps: FullDeps) {
   r.post('/llm/test', async (c) => {
     const started = Date.now()
     try {
-      const r = await llm.chatJson('You are a test.', 'Reply with {"ok": true}.', z.object({ ok: z.boolean() }))
+      const r = await llm.chatJson('You are a test.', 'Reply with {"ok": true}.', z.object({ ok: z.boolean() }), { kind: 'live' })
       return c.json({ ok: true, ms: Date.now() - started, model: r.model, provider: r.provider })
     } catch (e) {
       const error = e instanceof LlmError ? e.message : 'failed'
@@ -359,13 +379,11 @@ export function adminRoutes(deps: FullDeps) {
     const dir = mkdtempSync(join(tmpdir(), 'tts-test-'))
     const started = Date.now()
     try {
-      const sample =
-        { uk: 'Привіт! Це перевірка голосу.', ru: 'Привет! Это проверка голоса.', en: 'Hello! This is a voice check.' }[
-          v.lang === 'multi' ? 'uk' : v.lang
-        ] ?? 'Hello'
+      // a voice of every language reads a sample of its own language; a multilingual one reads the language of the server
+      const lang = v.lang === 'multi' ? config.ttsLang : v.lang
       const file = await registry
         .provider(id)
-        .synthesize({ text: sample, voice: v.id, lang: v.lang === 'multi' ? 'uk' : v.lang }, join(dir, 'sample'))
+        .synthesize({ text: VOICE_SAMPLE[lang] ?? VOICE_SAMPLE.en ?? 'Hello', voice: v.id, lang }, join(dir, 'sample'))
       const buf = readFileSync(file)
       return c.json({
         ok: true,
@@ -443,7 +461,7 @@ export function adminRoutes(deps: FullDeps) {
   r.delete('/tts/piper/:id', (c) => {
     const v = piperVoiceOr404(c.req.param('id'))
     if (PIPER_DEFAULT_BY_LANG[v.lang] === v.id) throw new HttpError(409, 'builtin_voice', 'This voice is the fallback for its language')
-    if (getSetting(db, 'defaultVoice') === `piper:${v.id}`)
+    if (getSetting(db, 'defaultVoice') === `piper:${v.id}` || Object.values(getSetting(db, 'defaultVoiceByLang')).includes(`piper:${v.id}`))
       throw new HttpError(409, 'default_voice', 'This voice is the default for new users')
     if (registry.piper.isDownloading(v.id)) throw new HttpError(409, 'downloading', 'The voice is being downloaded')
     registry.piper.remove(v.id)
@@ -526,7 +544,7 @@ export function adminRoutes(deps: FullDeps) {
           const src = parseSource(s.source)
           return src.type === 'relay' && src.url === p.url
         })
-        const counts = await Promise.all(on.map((s) => icecast.listeners(s.id)))
+        const counts = await Promise.all(on.map((s) => deps.listeners.listeners(s.id)))
         return { ...p, listeners: counts.reduce<number>((a, n) => a + (n ?? 0), 0) }
       }),
     )
@@ -554,9 +572,15 @@ export function adminRoutes(deps: FullDeps) {
     const body = presetBody.safeParse(await c.req.json().catch(() => null))
     if (!body.success) throw badRequest('invalid_body')
     parseExternalUrl(body.data.url)
+    const old = db
+      .select({ url: presets.url })
+      .from(presets)
+      .where(eq(presets.id, c.req.param('id')))
+      .get()
     const row = db
       .update(presets)
-      .set(body.data)
+      // another stream: the old verdict (failed, hidden) does not apply to it, the next check decides
+      .set(old && old.url !== body.data.url ? { ...body.data, status: 'unknown', failCount: 0, checkedAt: null } : body.data)
       .where(eq(presets.id, c.req.param('id')))
       .returning()
       .get()
@@ -611,7 +635,7 @@ export function adminRoutes(deps: FullDeps) {
     }
     const allSt = db.select().from(stations).all()
     const listeners = engineUp
-      ? (await Promise.all(allSt.map((s) => icecast.listeners(s.id)))).reduce<number>((a, n) => a + (n ?? 0), 0)
+      ? (await Promise.all(allSt.map((s) => deps.listeners.listeners(s.id)))).reduce<number>((a, n) => a + (n ?? 0), 0)
       : 0
     const userCount = db.select({ n: sql<number>`count(*)` }).from(users).get()?.n ?? 0
     const active =
@@ -628,7 +652,7 @@ export function adminRoutes(deps: FullDeps) {
       skippedToday: today?.skipped ?? 0,
       users: userCount,
       activeUsers: active,
-      version: '0.1.0',
+      version: APP_VERSION,
     })
   })
 

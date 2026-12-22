@@ -80,12 +80,14 @@ export function safeText(original: string, proposed: string, candidates: Candida
   return head.every((w) => addressy(w) || STOP.has(w.toLowerCase())) && head.some(addressy) ? p : original
 }
 
-export function llmClassifier(llm: Pick<LlmService, 'chatJson'>): Classifier {
+export function llmClassifier(llm: Pick<LlmService, 'chatJson'>, userId?: string): Classifier {
   return async (text, candidates) => {
     const res = await llm.chatJson(CLASSIFIER_SYSTEM, classifierPrompt(text, candidates), classifierSchema, {
       // current models think before they answer and the thinking counts here: 400 was used up before the JSON started
       maxTokens: 3000,
       timeoutMs: 20_000,
+      kind: 'live',
+      userId,
     })
     const d = res.data
     const m = /^c(\d+)$/.exec(d.target?.trim() ?? '')

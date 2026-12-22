@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { messages, stations } from './db/schema'
+import { messages, presets, stations } from './db/schema'
 import { HOLD_MS, START_TIMEOUT_MS, patchIf } from './delivery'
 import { DEVICE_PRESENT_MS, MAX_VOICE_POLLS_PER_USER } from './devices'
 import { TRACK_URL_TTL_MS } from './lib/signed-url'
@@ -524,13 +524,14 @@ describe('mixed: stream listener and a device', () => {
 describe('per-device bookkeeping', () => {
   it('a message queued behind another one the device plays does not time out', async () => {
     const { t, token, cookie } = await world({ listeners: 0 })
+    t.media.probe.mockResolvedValue({ durationSec: 200, hasAudio: true })
     await poll(t, cookie, 'd1')
     const a = (await (await say(t, token, 'a')).json()) as { id: string }
     advance(10)
     const b = (await (await say(t, token, 'b')).json()) as { id: string }
     expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([a.id, b.id])
     await state(t, cookie, a.id, 'd1', 'started')
-    // a long clip (unknown length: 5 min cap): b waits well beyond the start timeout
+    // a long clip (200 s, its real length is stored): b waits well beyond the start timeout
     for (let i = 0; i < 4; i++) {
       advance(START_TIMEOUT_MS)
       await poll(t, cookie, 'd1')
@@ -693,6 +694,38 @@ describe('queue edge cases', () => {
   })
 })
 
+describe('length of a voice clip', () => {
+  it('the real length of the clip is stored; an unreadable one stays unknown', async () => {
+    const { t, token } = await world({ listeners: 1 })
+    t.media.probe.mockResolvedValueOnce({ durationSec: 41.2, hasAudio: true })
+    const a = (await (await say(t, token)).json()) as { id: string }
+    expect(rowOf(t, a.id)?.durationSec).toBe(42)
+    t.media.probe.mockRejectedValueOnce(new Error('no ffprobe'))
+    const b = (await (await say(t, token)).json()) as { id: string }
+    expect(rowOf(t, b.id)?.durationSec).toBeNull()
+  })
+})
+
+describe('admin listener counts', () => {
+  it('/users, /server and /presets count the present devices like everywhere else', async () => {
+    const { t, cookie, user } = await world({ listeners: 0 })
+    setSource(t, user.id, { type: 'relay', url: 'https://radio.example/live.mp3' })
+    t.db.insert(presets).values({ id: 'p1', name: 'P', url: 'https://radio.example/live.mp3', position: 0 }).run()
+    await t.db.$client.prepare("update users set role = 'admin'").run()
+    await poll(t, cookie, 'd1')
+    await poll(t, cookie, 'd2')
+    const get = async (path: string) =>
+      (await (await t.req(`/api/admin${path}`, { cookie })).json()) as {
+        users: { listeners: number }[]
+        presets: { listeners: number }[]
+        listeners: number
+      }
+    expect((await get('/users')).users[0]?.listeners).toBe(2)
+    expect((await get('/server')).listeners).toBe(2)
+    expect((await get('/presets')).presets[0]?.listeners).toBe(2)
+  })
+})
+
 describe('lost responses, late words, engine retry, per-device queue', () => {
   it('a lost poll response: the second offer 30 s later, also for mixed and finished messages, never after a report', async () => {
     const { t, token, cookie } = await world({ listeners: 1 })
@@ -706,7 +739,7 @@ describe('lost responses, late words, engine retry, per-device queue', () => {
     await tick(t)
     expect(await deliveryOf(t, token, id)).toMatchObject({ status: 'played' })
     expect((await msgsOf(await poll(t, cookie, 'd1'))).map((m) => m.id)).toEqual([id])
-    // at most twice
+    // the offers per device are capped
     advance(31_000)
     expect(await msgsOf(await poll(t, cookie, 'd1'))).toEqual([])
   })
@@ -735,6 +768,33 @@ describe('lost responses, late words, engine retry, per-device queue', () => {
         createdAt: new Date().toISOString(),
       })
       .run()
+    await state(t, cookie, b, 'd1', 'played')
+    expect(rowOf(t, b)?.status).toBe('aired')
+  })
+
+  it('a late started of a mixed message sticks: the engine tick does not roll it back, a later played gives aired', async () => {
+    const { t, cookie, user } = await world({ listeners: 0 })
+    await poll(t, cookie, 'd1')
+    const b = newId()
+    t.db
+      .insert(messages)
+      .values({
+        id: b,
+        userId: user.id,
+        session: 's',
+        text: 'b',
+        status: 'failed',
+        reason: 'not_started',
+        route: 'both',
+        pushedAt: Date.now(),
+        createdAt: new Date().toISOString(),
+      })
+      .run()
+    await state(t, cookie, b, 'd1', 'started')
+    expect(rowOf(t, b)).toMatchObject({ status: 'playing', route: 'device', reason: null })
+    t.engine.msgStates.mockResolvedValue([])
+    await tick(t)
+    expect(rowOf(t, b)?.status).toBe('playing')
     await state(t, cookie, b, 'd1', 'played')
     expect(rowOf(t, b)?.status).toBe('aired')
   })

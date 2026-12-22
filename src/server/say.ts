@@ -34,6 +34,35 @@ export function spokenText(user: Pick<UserRow, 'lang' | 'speakSession'>, session
   return `${SESSION_WORD[user.lang] ?? SESSION_WORD.en} ${session}. ${text}`
 }
 
+// The text the voice reads for a stored message (synthesize from the history, replay): the translation kept with it, or, for a message that
+// never had a clip (skipped: nobody listened), the translation made now by the same rules as in say, kept for the next time.
+export async function speechOfMessage(
+  deps: FullDeps,
+  user: Pick<UserRow, 'id' | 'lang' | 'speakSession' | 'translateMessages'>,
+  m: Pick<typeof messages.$inferSelect, 'id' | 'session' | 'text' | 'spokenText' | 'clipCreatedAt'>,
+): Promise<string> {
+  let spoken = m.spokenText
+  if (spoken === null && m.clipCreatedAt === null && user.translateMessages) {
+    spoken = await translateForSpeech(deps, m.text, user.lang, user.id)
+    if (spoken !== null) {
+      deps.db.update(messages).set({ spokenText: spoken }).where(eq(messages.id, m.id)).run()
+      // the caller's row follows (a replay copies it)
+      m.spokenText = spoken
+    }
+  }
+  return spokenText(user, m.session, spoken ?? m.text)
+}
+
+// The real length of a voice clip (so a long speech is not marked aired too early); null when it cannot be read.
+export async function clipSeconds(deps: Pick<FullDeps, 'media'>, clip: string): Promise<number | null> {
+  try {
+    const d = (await deps.media.probe(clip)).durationSec
+    return d > 0 ? Math.ceil(d) : null
+  } catch {
+    return null
+  }
+}
+
 export function checkHourlyLimit(deps: FullDeps, userId: string) {
   const limit = getSetting(deps.db, 'messageLimitPerHour')
   if (!limit || limit <= 0) return
@@ -90,10 +119,13 @@ export async function airMessage(
     emitLive(user.id, 'messages')
     return { id: base.id, status: 'skipped', listeners }
   }
-  const release = deps.userLock.acquire(user.id)
+  // the user's earlier messages go first (a full queue: 429); the wait for them counts into the sayWaitMs wait like a slow voice
+  const turn = deps.sayQueue.enter(user.id)
+  const release = turn.release
   // translation (a text in another language than the user's) then the voice; both count into the sayWaitMs wait
   const synth = (async () => {
-    const translated = user.translateMessages ? await translateForSpeech(deps, text, user.lang) : null
+    await turn.ready
+    const translated = user.translateMessages ? await translateForSpeech(deps, text, user.lang, user.id) : null
     const clip = await tts.makeClip({
       text: spokenText(user, session, translated ?? text),
       voice: user.voice,
@@ -102,14 +134,17 @@ export async function airMessage(
       rate: user.speechRate,
       userId: user.id,
     })
-    return { clip, spoken: translated }
+    return { clip, spoken: translated, durationSec: await clipSeconds(deps, clip) }
   })()
+  // a failed synthesis hands the turn on at once (otherwise it is released after the delivery)
+  synth.catch(release)
   let timer: ReturnType<typeof setTimeout> | undefined
   const slow = new Promise<'slow'>((resolve) => {
     timer = setTimeout(() => resolve('slow'), config.sayWaitMs)
   })
   let clip: string
   let spoken: string | null
+  let durationSec: number | null
   try {
     const first = await Promise.race([synth, slow])
     clearTimeout(timer)
@@ -123,6 +158,7 @@ export async function airMessage(
     }
     clip = first.clip
     spoken = first.spoken
+    durationSec = first.durationSec
   } catch (e) {
     clearTimeout(timer)
     console.error('say failed:', e instanceof Error ? e.message : e)
@@ -134,7 +170,7 @@ export async function airMessage(
     throw new HttpError(502, 'tts_failed', 'Could not synthesize or play the message')
   }
   db.insert(messages)
-    .values({ ...base, status: 'waiting', clipPath: clip, spokenText: spoken, clipCreatedAt: nowIso() })
+    .values({ ...base, status: 'waiting', clipPath: clip, spokenText: spoken, durationSec, clipCreatedAt: nowIso() })
     .run()
   emitLive(user.id, 'messages')
   try {
@@ -150,11 +186,16 @@ export async function airMessage(
 }
 
 // The clip of a queued message is ready (or failed): air it when somebody listens (or hold it for a reconnecting listener).
-async function finishQueued(deps: FullDeps, id: string, stationId: string, synth: Promise<{ clip: string; spoken: string | null }>) {
+async function finishQueued(
+  deps: FullDeps,
+  id: string,
+  stationId: string,
+  synth: Promise<{ clip: string; spoken: string | null; durationSec: number | null }>,
+) {
   const { db, delivery } = deps
   try {
-    const { clip, spoken } = await synth
-    patchMessage(db, id, { status: 'waiting', clipPath: clip, spokenText: spoken, clipCreatedAt: nowIso() })
+    const { clip, spoken, durationSec } = await synth
+    patchMessage(db, id, { status: 'waiting', clipPath: clip, spokenText: spoken, durationSec, clipCreatedAt: nowIso() })
     await delivery.offer(id, stationId)
   } catch (e) {
     console.error('queued say failed:', e instanceof Error ? e.message : e)

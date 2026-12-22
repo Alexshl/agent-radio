@@ -43,8 +43,8 @@ export class TtsRegistry {
     this.piper = new PiperProvider(config.piperModelsDir, config.piperBin, fetchImpl)
     this.catalog = new PiperCatalog(join(config.dataDir, 'piper-catalog.json'), config.piperModelsDir, fetchImpl)
     this.piper.lookup = (id) => this.catalog.get(id)
-    this.local = new LocalProvider('local', config.ttsLocalUrl, null, fetchImpl)
-    this.remote = new LocalProvider('remote', config.ttsRemoteUrl, config.ttsRemoteToken, fetchImpl)
+    this.local = new LocalProvider('local', config.ttsLocalUrl, null, fetchImpl, undefined, config.ffmpegBin)
+    this.remote = new LocalProvider('remote', config.ttsRemoteUrl, config.ttsRemoteToken, fetchImpl, undefined, config.ffmpegBin)
     this.providers = {
       piper: this.piper,
       local: this.local,

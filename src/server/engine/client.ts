@@ -40,7 +40,6 @@ export interface EngineApi {
   // the last music files that started (engine paths, oldest first, the last one is playing now; intros excluded)
   musicHistory(id: string): Promise<string[]>
   // how many requests wait in the music queue
-  musicQueue(id: string): Promise<number>
   setDuck(id: string, duckDb: number): Promise<void>
   // mix levels in dB (any subset), applied live
   setLevels(id: string, levels: Partial<EngineLevels>): Promise<void>
@@ -117,10 +116,6 @@ export class EngineClient implements EngineApi {
 
   async musicHistory(id: string): Promise<string[]> {
     return (await this.call<{ files: string[] }>('GET', `/music/history?id=${encodeURIComponent(id)}`)).files
-  }
-
-  async musicQueue(id: string): Promise<number> {
-    return (await this.call<{ length: number }>('GET', `/music/queue?id=${encodeURIComponent(id)}`)).length
   }
 
   async setDuck(id: string, duckDb: number): Promise<void> {

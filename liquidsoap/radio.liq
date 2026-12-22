@@ -253,11 +253,17 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     t = m["title"]
     if not string.match(pattern="\\s\\[\\d\\d:\\d\\d\\]$", t) then base_title := t end
   end)
+  # a removed station stops its marker thread (a negative delay ends a recurrent thread), or every removal would leave one running
+  stamping = ref(true)
   def stamp() =
-    b = base_title()
-    hhmm = time.string("%H:%M")
-    limited.insert_metadata(new_track=false, [("title", (b == "" ? "agent-radio" : b) ^ " [#{hhmm}]")])
-    30.
+    if stamping() then
+      b = base_title()
+      hhmm = time.string("%H:%M")
+      limited.insert_metadata(new_track=false, [("title", (b == "" ? "agent-radio" : b) ^ " [#{hhmm}]")])
+      30.
+    else
+      -1.
+    end
   end
   thread.run.recurrent(delay=2., stamp)
   out = output.icecast(
@@ -282,6 +288,7 @@ def add_station(id, duck_db, music_db, voice_db, track_db) =
     {music_db=music_gain(), voice_db=voice_gain(), track_db=track_gain()}
   end
   def stop() =
+    stamping := false
     stop_current_relay()
   end
   {set_source=set_source, stop=stop, voice=voice_q, music_push=music_push, music_flush=music_flush, music_length=music_length, music_skip=music_skip, music_previous=music_previous, history=history, track=track_q, duck=duck, hold=hold, set_levels=set_levels, levels=levels, out=out, out_lo=out_lo}

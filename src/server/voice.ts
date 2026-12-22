@@ -60,7 +60,7 @@ export const POLL_GAP_MS = 180_000
 // The messages to hand to the device now (oldest first), marked as handed over: device-routed and mixed messages pushed after the device
 // became present. Besides the ones on air this includes the ones that finished meanwhile (the engine played a mixed one, another device
 // played a device one) within POLL_GAP_MS of the push: a device that has not started or played it must still get it. Never to a device
-// that started or played it; at most twice, once per hand-over round.
+// that started or played it; offers are counted in memory, so repeats are possible (the client drops them by id).
 export function pendingVoice(deps: Pick<FullDeps, 'db' | 'devices'>, userId: string, dev: Device) {
   const now = Date.now()
   const rows = deps.db
@@ -124,8 +124,15 @@ export function reportDeviceState(deps: Pick<FullDeps, 'db' | 'devices'>, userId
   if (m.route === 'both' && !lateOk) return
   const open = m.status === 'onair' || m.status === 'playing' || m.status === 'waiting'
   if (state === 'started') {
+    // a late word of a mixed message moves it to the device route: the engine tick would roll it back to failed (engine_restarted)
     if (m.status !== 'playing' && (open || lateOk))
-      patchIf(db, m, { status: 'playing', startedAt: m.startedAt ?? now, endedAt: null, reason: null })
+      patchIf(db, m, {
+        status: 'playing',
+        startedAt: m.startedAt ?? now,
+        endedAt: null,
+        reason: null,
+        ...(lateOk ? { route: 'device' } : {}),
+      })
   } else if (state === 'played') {
     if (open || lateOk) patchIf(db, m, { status: 'aired', startedAt: m.startedAt ?? now, endedAt: now, reason: null })
   } else if (m.status === 'onair' || m.status === 'playing') {

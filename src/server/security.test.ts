@@ -320,24 +320,80 @@ describe('abuse limits', () => {
     expect((await upload(t, a.token)).status).toBe(200)
   })
 
-  it('one spoken message at a time per user', async () => {
+  it('spoken messages of a user wait for each other in order; the 7th waiting is refused; /play is not blocked', async () => {
     const t = setup({ listeners: 1 })
     const { token } = await userWithKey(t, 'a@x.io')
-    let release: () => void = () => {}
-    t.makeClip.mockImplementationOnce(() => new Promise((r) => (release = () => r('/shared/clips/x.mp3'))))
-    const say = () =>
+    const releases: (() => void)[] = []
+    t.makeClip.mockImplementation(
+      ((o: { text: string }) => new Promise((r) => releases.push(() => r(`/shared/clips/${o.text}.mp3`)))) as never,
+    )
+    const say = (text: string) =>
       t.req('/api/say', {
         method: 'POST',
         origin: null,
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session: 's', text: 'hi' }),
+        body: JSON.stringify({ session: 's', text }),
       })
-    const first = say()
+    const first = say('one')
     await vi.waitFor(() => expect(t.makeClip).toHaveBeenCalledTimes(1))
-    expect((await say()).status).toBe(429)
-    release()
+    // the second one does not start before the first is done
+    const second = say('two')
+    const rest = [3, 4, 5, 6].map((n) => say(`t${n}`))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(t.makeClip).toHaveBeenCalledTimes(1)
+    const seventh = say('seven')
+    expect((await seventh).status).toBe(429)
+    releases[0]?.()
     expect((await first).status).toBe(200)
-    expect((await say()).status).toBe(200)
+    await vi.waitFor(() => expect(t.makeClip).toHaveBeenCalledTimes(2))
+    expect((t.makeClip.mock.calls as unknown as [{ text: string }][])[1]?.[0].text).toContain('two')
+    for (let i = 1; i < 6; i++) {
+      await vi.waitFor(() => expect(releases.length).toBe(i + 1))
+      releases[i]?.()
+    }
+    expect((await second).status).toBe(200)
+    for (const r of await Promise.all(rest)) expect(r.status).toBe(200)
+    t.makeClip.mockResolvedValue('/shared/clips/again.mp3')
+    expect((await say('again')).status).toBe(200)
+  })
+
+  it('a slow turn answers 202 queued and the message is in the history', async () => {
+    const t = setup({ listeners: 1, env: { SAY_SYNC_WAIT_MS: '40' } })
+    const { token } = await userWithKey(t, 'a@x.io')
+    let release: () => void = () => {}
+    t.makeClip.mockImplementationOnce(() => new Promise((r) => (release = () => r('/shared/clips/x.mp3'))))
+    const say = (text: string) =>
+      t.req('/api/say', {
+        method: 'POST',
+        origin: null,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session: 's', text }),
+      })
+    const first = say('one')
+    await vi.waitFor(() => expect(t.makeClip).toHaveBeenCalledTimes(1))
+    const second = await say('two')
+    expect(second.status).toBe(202)
+    const { id } = (await second.json()) as { id: string }
+    expect(t.db.$client.prepare('select status from messages where id = ?').get(id)).toMatchObject({ status: 'queued' })
+    release()
+    await first
+    await vi.waitFor(() =>
+      expect(t.db.$client.prepare('select status from messages where id = ?').get(id)).not.toMatchObject({ status: 'queued' }),
+    )
+  })
+
+  it('a library upload does not block speech', async () => {
+    const t = setup({ listeners: 1 })
+    const { token, user } = await userWithKey(t, 'a@x.io')
+    const release = t.deps.uploadLock.acquire(user.id)
+    const r = await t.req('/api/say', {
+      method: 'POST',
+      origin: null,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: 's', text: 'hi' }),
+    })
+    expect(r.status).toBe(200)
+    release()
   })
 
   it('UserLock releases once', () => {

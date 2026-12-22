@@ -114,7 +114,7 @@ export const messages = sqliteTable(
     startedAt: integer('started_at'),
     endedAt: integer('ended_at'),
     attempts: integer('attempts').notNull().default(0),
-    // why a message was not played: nobody_listening | expired | tts_failed | push_failed | not_started | engine_restarted
+    // why a message was not played: nobody_listening | expired | tts_failed | push_failed | not_started | engine_restarted | device_failed | app_restarted
     reason: text('reason'),
     // where a pushed message goes: null / engine (the stream) | device (two-channel mode: fetched by the app's voice poll, no engine) | both
     route: text('route'),
