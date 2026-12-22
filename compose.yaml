@@ -3,6 +3,15 @@ name: agent-radio
 # Container names derive from the compose project (`docker compose -p agent-radio-dev ...` gives a separate dev stack with its own volumes).
 # liquidsoap and icecast live on a network without internet access: relayed radio streams reach the engine only through the app
 # (src/server/routes/relay.ts, SSRF-safe), so a user-provided stream URL can never make the engine call internal addresses.
+# Every container logs to a rotated json-file (3 x 10 MB): a long-running stack cannot fill the disk with logs.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# Memory limits are ceilings, set well above normal use (app about 100 MB idle, liquidsoap about 100 MB with 2 stations) so that only a runaway
+# process is stopped (and restarted by `restart: unless-stopped`) instead of taking the host down. No cpu limits except tts-local.
 networks:
   internal:
     internal: true
@@ -15,6 +24,8 @@ services:
   icecast:
     image: libretime/icecast:2.4.4
     restart: unless-stopped
+    logging: *logging
+    mem_limit: 512m
     networks: [internal]
     # Lag guard: a client that cannot keep up is DROPPED (its player reconnects at the live edge) instead of drifting minutes behind:
     # per-client queue = 10 s of audio at the stream bitrate, burst on connect = 2 s (bytes = kbps * 125 * seconds).
@@ -38,6 +49,8 @@ services:
   liquidsoap:
     image: savonet/liquidsoap:v2.4.6
     restart: unless-stopped
+    logging: *logging
+    mem_limit: 1g
     depends_on: [icecast]
     command: ["/etc/liquidsoap/radio.liq"]
     networks: [internal]
@@ -60,6 +73,8 @@ services:
   front:
     image: caddy:2.8-alpine
     restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
     depends_on: [icecast]
     networks: [internal, edge]
     sysctls:
@@ -80,6 +95,9 @@ services:
   app:
     build: .
     restart: unless-stopped
+    logging: *logging
+    # uploads (ffmpeg normalisation of files up to 95 MB), Piper and the library scan need room
+    mem_limit: 1536m
     depends_on: [liquidsoap, icecast]
     networks: [internal, edge, tts]
     # learn mode: the llama.cpp server on the host (LEARN_LLM_URL, default http://host.docker.internal:8091/v1)
@@ -127,6 +145,7 @@ services:
     profiles: [local-tts]
     build: ./tts-local
     restart: unless-stopped
+    logging: *logging
     networks: [tts, edge]
     # the host also runs the radio: keep the voices from starving liquidsoap
     cpus: ${TTS_LOCAL_CPUS:-6}
