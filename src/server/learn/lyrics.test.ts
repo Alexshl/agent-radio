@@ -173,6 +173,25 @@ describe('LlmService', () => {
     expect(f).toHaveBeenCalledTimes(2)
   })
 
+  it('live calls (translation, routing) have their own counter and per-user share; learn notes cannot use them up', async () => {
+    const { t, f, llm } = env(() => json({ choices: [{ message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 4, completion_tokens: 1 } }))
+    setSetting(t.db, 'learn.dailyLlmCalls', 1)
+    setSetting(t.db, 'llm.dailyLiveCalls', 3)
+    setSetting(t.db, 'llm.liveUserShare', 2)
+    await llm.chatJson('s', 'u', schema)
+    await expect(llm.chatJson('s', 'u', schema)).rejects.toMatchObject({ code: 'cap' })
+    // the learn cap is reached, live calls still work
+    await llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'a' })
+    await llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'a' })
+    await expect(llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'a' })).rejects.toMatchObject({ code: 'cap' })
+    // another user still has a share, until the total is used
+    await llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'b' })
+    await expect(llm.chatJson('s', 'u', schema, { kind: 'live', userId: 'b' })).rejects.toMatchObject({ code: 'cap' })
+    expect(f).toHaveBeenCalledTimes(4)
+    expect(llm.usage()).toMatchObject({ calls: 1, cap: 1 })
+    expect(llm.liveUsage()).toMatchObject({ calls: 3, cap: 3, userShare: 2, tokensIn: 12 })
+  })
+
   it('error messages do not carry keys; wrong JSON shape is bad_json', async () => {
     const { t, llm } = env(() => json({ error: 'bad key sk-secret' }, 401))
     setSetting(t.db, 'learn.provider', 'openai')

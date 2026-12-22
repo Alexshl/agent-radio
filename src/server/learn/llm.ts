@@ -1,6 +1,7 @@
 // AI models for learn mode ("ИИ-модели" in the admin): one call `chatJson` over two API styles, the native Anthropic Messages API and the
 // OpenAI-compatible one (OpenAI, OpenRouter, Gemini's compatible endpoint, a local llama.cpp / Ollama server). Keys live in the secret store
-// and never leave this file except in the request header; calls are counted per UTC day against learn.dailyLlmCalls.
+// and never leave this file except in the request header; calls are counted per UTC day: the learn notes against learn.dailyLlmCalls, the calls made for the
+// listener now (kind 'live': translation, reply routing) against llm.dailyLiveCalls and the share of one user.
 import type { z } from 'zod'
 import type { Config } from '../config'
 import type { Db } from '../db/client'
@@ -54,6 +55,9 @@ export interface ChatOpts {
   // Anthropic only: let the model search the web (the web_search server tool)
   webSearch?: boolean
   maxTokens?: number
+  // which daily counter pays: the learn notes (default) or a call made for the listener now; a live call names its user (per-user share)
+  kind?: 'learn' | 'live'
+  userId?: string
   // request timeout, default LLM_TIMEOUT_MS
   timeoutMs?: number
 }
@@ -126,20 +130,47 @@ export class LlmService {
     }
   }
 
+  // the calls made for the listener now (translation, reply routing), today
+  liveUsage() {
+    const u = getSetting(this.db, 'llm.liveUsage')
+    const cur = u.day === today()
+    return {
+      calls: cur ? u.calls : 0,
+      tokensIn: cur ? u.tokensIn : 0,
+      tokensOut: cur ? u.tokensOut : 0,
+      cap: getSetting(this.db, 'llm.dailyLiveCalls'),
+      userShare: getSetting(this.db, 'llm.liveUserShare'),
+    }
+  }
+
   // counts the call before it is made (a failed call also costs); false = the daily limit is reached
-  private take(): boolean {
-    const u = getSetting(this.db, 'learn.usage')
+  private take(kind: 'learn' | 'live', userId?: string): boolean {
     const day = today()
+    if (kind === 'live') {
+      const u = getSetting(this.db, 'llm.liveUsage')
+      const cur = u.day === day ? u : { day, calls: 0, tokensIn: 0, tokensOut: 0, perUser: {} as Record<string, number> }
+      if (cur.calls >= getSetting(this.db, 'llm.dailyLiveCalls')) return false
+      const mine = userId ? (cur.perUser[userId] ?? 0) : 0
+      if (userId && mine >= getSetting(this.db, 'llm.liveUserShare')) return false
+      setSetting(this.db, 'llm.liveUsage', {
+        ...cur,
+        calls: cur.calls + 1,
+        perUser: userId ? { ...cur.perUser, [userId]: mine + 1 } : cur.perUser,
+      })
+      return true
+    }
+    const u = getSetting(this.db, 'learn.usage')
     const cur = u.day === day ? u : { day, calls: 0, tokensIn: 0, tokensOut: 0 }
     if (cur.calls >= getSetting(this.db, 'learn.dailyLlmCalls')) return false
     setSetting(this.db, 'learn.usage', { ...cur, calls: cur.calls + 1 })
     return true
   }
 
-  private addTokens(tin: number, tout: number) {
-    const u = getSetting(this.db, 'learn.usage')
+  private addTokens(kind: 'learn' | 'live', tin: number, tout: number) {
+    const key = kind === 'live' ? 'llm.liveUsage' : 'learn.usage'
+    const u = getSetting(this.db, key)
     if (u.day !== today()) return
-    setSetting(this.db, 'learn.usage', { ...u, tokensIn: u.tokensIn + tin, tokensOut: u.tokensOut + tout })
+    setSetting(this.db, key, { ...u, tokensIn: u.tokensIn + tin, tokensOut: u.tokensOut + tout })
   }
 
   private async headers(p: LlmProvider): Promise<Record<string, string>> {
@@ -190,7 +221,8 @@ export class LlmService {
   async chatJson<S extends z.ZodType>(system: string, user: string, schema: S, opts: ChatOpts = {}): Promise<ChatResult<z.output<S>>> {
     const p = this.provider()
     if (!this.configured(p)) throw new LlmError('no_provider', 'No AI model is configured')
-    if (!this.take()) throw new LlmError('cap', 'The daily limit of model calls is reached')
+    const kind = opts.kind ?? 'learn'
+    if (!this.take(kind, opts.userId)) throw new LlmError('cap', 'The daily limit of model calls is reached')
     const model = this.model()
     const headers = await this.headers(p)
     const sys = `${system}\n\nAnswer with one JSON object only, no prose, no code fence.`
@@ -218,7 +250,7 @@ export class LlmService {
       tin = j.usage?.input_tokens ?? 0
       tout = j.usage?.output_tokens ?? 0
       if (j.stop_reason === 'max_tokens') {
-        this.addTokens(tin, tout)
+        this.addTokens(kind, tin, tout)
         throw new LlmError('bad_json', 'The model answer was cut off (max_tokens)')
       }
     } else {
@@ -238,7 +270,7 @@ export class LlmService {
       tin = j.usage?.prompt_tokens ?? 0
       tout = j.usage?.completion_tokens ?? 0
     }
-    this.addTokens(tin, tout)
+    this.addTokens(kind, tin, tout)
     const parsed = schema.safeParse(extractJson(text))
     if (!parsed.success) throw new LlmError('bad_json', 'The model answer has the wrong shape')
     return { data: parsed.data, provider: p, model, tokensIn: tin, tokensOut: tout }

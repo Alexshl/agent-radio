@@ -634,7 +634,7 @@ export function appRoutes(deps: FullDeps) {
       replyId: row.id,
       text: row.text,
       source: { client: 'web', via: 'button' },
-      classify: deps.llm.configured() ? llmClassifier(deps.llm) : undefined,
+      classify: deps.llm.configured() ? llmClassifier(deps.llm, user.id) : undefined,
     })
     // cancelled or expired while the model was thinking: it stays so
     if (res.status === 'gone') return { id: row.id, status: 'cancelled', text: row.text, error: null }

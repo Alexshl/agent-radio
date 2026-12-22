@@ -235,6 +235,9 @@ export function adminRoutes(deps: FullDeps) {
     webSearch: getSetting(db, 'learn.webSearch'),
     dailyLimit: getSetting(db, 'learn.dailyLlmCalls'),
     usage: llm.usage(),
+    liveDailyLimit: getSetting(db, 'llm.dailyLiveCalls'),
+    liveUserShare: getSetting(db, 'llm.liveUserShare'),
+    liveUsage: llm.liveUsage(),
     localUrl: llm.baseUrl('local'),
     providers: LLM_PROVIDERS.map((id) => ({ id, label: LLM_LABEL[id], hasKey: llm.hasKey(id), configured: llm.configured(id) })),
   })
@@ -248,6 +251,8 @@ export function adminRoutes(deps: FullDeps) {
         model: z.string().trim().min(1).max(200).optional(),
         webSearch: z.boolean().optional(),
         dailyLimit: z.number().int().min(0).max(1_000_000).optional(),
+        liveDailyLimit: z.number().int().min(0).max(1_000_000).optional(),
+        liveUserShare: z.number().int().min(0).max(1_000_000).optional(),
         localUrl: z
           .url({ protocol: /^https?$/ })
           .max(500)
@@ -260,6 +265,8 @@ export function adminRoutes(deps: FullDeps) {
     if (b.model) setSetting(db, 'learn.model', b.model)
     if (b.webSearch !== undefined) setSetting(db, 'learn.webSearch', b.webSearch)
     if (b.dailyLimit !== undefined) setSetting(db, 'learn.dailyLlmCalls', b.dailyLimit)
+    if (b.liveDailyLimit !== undefined) setSetting(db, 'llm.dailyLiveCalls', b.liveDailyLimit)
+    if (b.liveUserShare !== undefined) setSetting(db, 'llm.liveUserShare', b.liveUserShare)
     if (b.localUrl) setSetting(db, 'learn.localUrl', b.localUrl.replace(/\/+$/, ''))
     return c.json(llmState())
   })
@@ -289,7 +296,7 @@ export function adminRoutes(deps: FullDeps) {
   r.post('/llm/test', async (c) => {
     const started = Date.now()
     try {
-      const r = await llm.chatJson('You are a test.', 'Reply with {"ok": true}.', z.object({ ok: z.boolean() }))
+      const r = await llm.chatJson('You are a test.', 'Reply with {"ok": true}.', z.object({ ok: z.boolean() }), { kind: 'live' })
       return c.json({ ok: true, ms: Date.now() - started, model: r.model, provider: r.provider })
     } catch (e) {
       const error = e instanceof LlmError ? e.message : 'failed'

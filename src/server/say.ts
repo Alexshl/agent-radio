@@ -96,7 +96,7 @@ export async function airMessage(
   // translation (a text in another language than the user's) then the voice; both count into the sayWaitMs wait
   const synth = (async () => {
     await turn.ready
-    const translated = user.translateMessages ? await translateForSpeech(deps, text, user.lang) : null
+    const translated = user.translateMessages ? await translateForSpeech(deps, text, user.lang, user.id) : null
     const clip = await tts.makeClip({
       text: spokenText(user, session, translated ?? text),
       voice: user.voice,

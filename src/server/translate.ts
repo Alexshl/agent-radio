@@ -54,7 +54,7 @@ const LANG_NAME: Record<string, string> = {
 }
 
 // The text to speak and whether it is a translation (null = the original is spoken). Never throws.
-export async function translateForSpeech(deps: FullDeps, text: string, targetLang: string): Promise<string | null> {
+export async function translateForSpeech(deps: FullDeps, text: string, targetLang: string, userId?: string): Promise<string | null> {
   if (needsTranslation(text, targetLang) === 'no') return null
   try {
     const llm = deps.llm
@@ -65,7 +65,7 @@ export async function translateForSpeech(deps: FullDeps, text: string, targetLan
       `Detect the language of the message. If it is not ${target}, translate it faithfully into ${target}, short and natural for speech; ` +
       `keep names, code identifiers and numbers; add nothing. If it is already ${target}, return it unchanged. ` +
       `Answer {"lang": "<ISO 639-1 code of the original>", "text": "<${target} text>"}.`
-    const r = await llm.chatJson(system, text, answerSchema, { timeoutMs: TRANSLATE_TIMEOUT_MS })
+    const r = await llm.chatJson(system, text, answerSchema, { timeoutMs: TRANSLATE_TIMEOUT_MS, kind: 'live', userId })
     const out = r.data.text.trim()
     if (r.data.lang.toLowerCase().slice(0, 2) === targetLang || !out || out === text.trim()) return null
     return out
