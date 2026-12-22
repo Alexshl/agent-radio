@@ -25,7 +25,7 @@ export function voiceRoutes(deps: FullDeps) {
   r.get('/queue', (c) => {
     const st = stationOfUser(db, c.get('user').id)
     if (!st) throw new HttpError(404, 'no_station', 'No station for this user')
-    return c.json(queueView(deps, st), 200, { 'Cache-Control': 'no-store' })
+    return c.json(queueView(deps, st, c.req.query('ignoreSwitch') === '1'), 200, { 'Cache-Control': 'no-store' })
   })
 
   r.get('/voice/next', async (c) => {

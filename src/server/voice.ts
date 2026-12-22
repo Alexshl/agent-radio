@@ -24,9 +24,10 @@ export type QueueView =
 export const QUEUE_CAP = 5000
 
 // What the station plays now, in the order the engine uses for that source (folder: by path; own playlist: by position).
-// A missing or empty folder / playlist plays nothing: silence.
-export function queueView(deps: Pick<FullDeps, 'db' | 'config' | 'library'>, st: StationRow): QueueView {
-  if (!st.musicOn) return { type: 'silence' }
+// A missing or empty folder / playlist plays nothing: silence. `ignoreSwitch`: the device keeps its own music switch (two-channel mode),
+// so the station's musicOn does not silence its queue.
+export function queueView(deps: Pick<FullDeps, 'db' | 'config' | 'library'>, st: StationRow, ignoreSwitch = false): QueueView {
+  if (!st.musicOn && !ignoreSwitch) return { type: 'silence' }
   const src = parseSource(st.source)
   if (src.type === 'relay') return { type: 'relay', url: src.url }
   if (src.type === 'silence') return { type: 'silence' }

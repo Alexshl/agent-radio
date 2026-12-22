@@ -67,6 +67,9 @@ describe('GET /api/app/queue', () => {
     expect(await get()).toEqual({ type: 'relay', url: 'https://radio.example/live.mp3' })
     setSource(t, user.id, { type: 'relay', url: 'https://radio.example/live.mp3' }, false)
     expect(await get()).toEqual({ type: 'silence' })
+    // the device keeps its own music switch: the station's switch does not silence its queue
+    const own = (await (await t.req('/api/app/queue?ignoreSwitch=1', { cookie })).json()) as Record<string, unknown>
+    expect(own).toEqual({ type: 'relay', url: 'https://radio.example/live.mp3' })
   })
 
   it('folder and own playlists: tracks in the engine order with signed absolute urls', async () => {

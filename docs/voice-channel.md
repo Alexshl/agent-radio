@@ -9,6 +9,7 @@ What the user's station plays now:
 - relay: `{"type":"relay","url"}`
 - folder or own playlist: `{"type":"tracks","order":"shuffle"|"sequential","tracks":[{id,title,artist,durationSec,url}]}` (at most 5000, in the order the engine uses: a folder by path, an own playlist by position)
 - silence, music switched off, or a missing / empty folder or playlist: `{"type":"silence"}`
+- `?ignoreSwitch=1`: the station's music switch is ignored (the device keeps its own switch in two-channel mode); the source decides as above
 
 `url` is absolute (`PUBLIC_URL`) and signed: `/api/track/<id>?e=<expiry ms>&s=<signature>`. The signature is an HMAC-SHA256 with the app secret over purpose + track id + expiry (24 h), compared in constant time. The route needs no session and serves only that track's file, with `Range`. Bad signature: 403, expired: 410, unknown track: 404. The signature is in the query string, which neither the app log (path only) nor the front proxy log keeps.
 
