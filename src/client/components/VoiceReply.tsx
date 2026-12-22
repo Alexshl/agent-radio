@@ -112,6 +112,16 @@ export function VoiceReply({
     if (busy) setActiveId(messageId)
     else if (activeId === messageId) setActiveId(null)
   }, [busy, messageId, activeId, setActiveId])
+  // unmounted (page left, message gone from the list): the other messages must not stay blocked by this one
+  // (while this one is busy the other buttons are off, so the id is ours to release)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  useEffect(
+    () => () => {
+      if (busyRef.current) setActiveId(null)
+    },
+    [setActiveId],
+  )
 
   const release = useCallback(() => {
     const r = rec.current
@@ -371,7 +381,9 @@ export function VoiceReply({
     if (!text.trim()) return
     try {
       await patch(`/app/replies/${id}`, { text })
-    } catch {
+    } catch (e) {
+      // the edited text stays in the field; a reply taken by the session meanwhile (409) shows up as delivered after the refetch
+      fail(e)
       void poll.refetch()
     }
   }

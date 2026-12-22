@@ -867,7 +867,7 @@ function NowCard({ r, live }: { r: Radio; live?: Live }) {
 
 function MobileRadio({ r, live, narrow }: { r: Radio; live?: Live; narrow: boolean }) {
   const [replyActive, setReplyActive] = useState<string | null>(null)
-  const recent = useRecent(r.messages)
+  const recent = useRecent(r.messages, replyActive)
   const player = usePlayer()
   const listening = player.isPlaying(LIVE_KEY)
   const setSource = useSetSource()
