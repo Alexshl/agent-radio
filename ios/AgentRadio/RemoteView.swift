@@ -251,6 +251,17 @@ private struct LevelsSection: View {
                             on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.setMusicOn($0, "switch") }))
                 Text("levels.deviceNote")
                     .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Picker(selection: $twoChannel.voiceEar) {
+                        Text("ear.both").tag(VoiceEar.both)
+                        Text("ear.left").tag(VoiceEar.left)
+                        Text("ear.right").tag(VoiceEar.right)
+                    } label: {
+                        Label { Text("ear.title") } icon: { Image(systemName: "ear") }
+                    }
+                    Text("ear.hint")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 level("levels.voice", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
                 level("levels.music", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in

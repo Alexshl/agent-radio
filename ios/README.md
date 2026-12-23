@@ -40,12 +40,13 @@ Keeping it installed:
 
 ## Two-channel mode
 
-The setting «Режим відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`, the default) and «Два канали»:
+The setting «Відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`, the default) and «Два канали»:
 
 - Music plays straight on the device, from `GET /api/app/queue`.
 - Voice comes from the long poll `GET /api/app/voice/next`, and the music is ducked while it speaks.
 - `/stream` is not opened in this mode.
 - Server voice clips get +12 dB on the device (`VoiceBoost`: speech EQ, gain, then a look-ahead peak limiter at -1 dBFS) before playback; the «Голос» slider scales on top.
+- «Голос без музики» («Рівні»): both ears, left or right. The one ear applies only while no music plays (ours or another app's) and not on the phone's own speaker; with music the voice is in both.
 - Server side: `docs/voice-channel.md`.
 
 Music from the phone («На телефоні» tab in the sources, two-channel mode only; in stream mode the tab shows a hint):

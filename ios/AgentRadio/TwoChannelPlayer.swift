@@ -17,6 +17,21 @@ enum PlaybackMode: String, CaseIterable {
     func save(_ defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.key) }
 }
 
+/// Where the voice goes while no music plays.
+enum VoiceEar: String, CaseIterable {
+    case both, left, right
+
+    /// -1 left, 0 both, 1 right; the phone's own speaker has no ears, there one side would only be quieter
+    func pan(musicPlaying: Bool, onSpeaker: Bool) -> Float {
+        if musicPlaying || onSpeaker { return 0 }
+        switch self {
+        case .both: return 0
+        case .left: return -1
+        case .right: return 1
+        }
+    }
+}
+
 /// Two-channel playback: the music plays straight on the device (GET /queue), the voice comes from the /voice/next long poll
 /// and is played over it with a duck. The mixed /stream is not opened. Log lines are prefixed "2ch:" and go to player.log.
 @MainActor
@@ -52,6 +67,26 @@ final class TwoChannelPlayer: ObservableObject {
     private static let musicLevelKey = "two-channel-music-level"
     private static let voiceLevelKey = "two-channel-voice-level"
 
+    /// which ear hears the voice while no music plays; the other stays open for the surroundings
+    @Published var voiceEar: VoiceEar {
+        didSet {
+            guard voiceEar != oldValue else { return }
+            defaults.set(voiceEar.rawValue, forKey: Self.voiceEarKey)
+            log("voice ear \(voiceEar.rawValue)")
+            updateVoicePan()
+        }
+    }
+    private static let voiceEarKey = "two-channel-voice-ear"
+
+    /// decided when a message starts and when the music is switched during it
+    private func updateVoicePan() {
+        guard let music = musicChannel else { return }
+        // music of another app counts as well: the voice goes over it in both ears
+        let playing = (music.isPlaying && !music.userPaused) || music.yielded
+        let speaker = AVAudioSession.sharedInstance().currentRoute.outputs.allSatisfy { $0.portType == .builtInSpeaker }
+        voicePlayback?.pan = voiceEar.pan(musicPlaying: playing, onSpeaker: speaker)
+    }
+
     /// a slider moves evenly to the ear when the gain is the square of its position
     static func gain(_ level: Double) -> Float { Float(level * level) }
     private var musicBase: Float { Self.gain(musicLevel) }
@@ -70,6 +105,7 @@ final class TwoChannelPlayer: ObservableObject {
         defaults.set(on, forKey: Self.musicOnKey)
         log("music switch \(on ? "on" : "off") (\(why))")
         musicChannel?.setUserPaused(!on)
+        updateVoicePan()
     }
 
     func setMusicLevel(_ level: Double) {
@@ -116,6 +152,7 @@ final class TwoChannelPlayer: ObservableObject {
         musicOn = defaults.object(forKey: Self.musicOnKey) as? Bool ?? true
         musicLevel = defaults.object(forKey: Self.musicLevelKey) as? Double ?? 1
         voiceLevel = defaults.object(forKey: Self.voiceLevelKey) as? Double ?? 1
+        voiceEar = defaults.string(forKey: Self.voiceEarKey).flatMap(VoiceEar.init(rawValue:)) ?? .both
         registerRemoteCommands()
         registerInterruption()
         registerCalls()
@@ -163,6 +200,7 @@ final class TwoChannelPlayer: ObservableObject {
         playback.willSpeak = { [weak self] in
             guard let self else { return }
             self.speaking = true
+            self.updateVoicePan()
             self.configureSession(duck: true)
             self.musicChannel?.setVolume(self.musicBase * Self.duckVolume)
             self.log("music ducked to \(Self.duckVolume)")

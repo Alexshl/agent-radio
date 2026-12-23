@@ -89,3 +89,8 @@
 "music.off" = "Music is off (silence)";
 "music.emptyFolder" = "No audio in the folder";
 "music.folderFailed" = "The folder could not be opened, add it again";
+"ear.title" = "Voice without music";
+"ear.both" = "Both ears";
+"ear.left" = "Left ear";
+"ear.right" = "Right ear";
+"ear.hint" = "While no music plays, the voice is in the chosen ear only and the other hears what is around. With music it is in both.";

@@ -832,6 +832,8 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     var didSpeak: () -> Void = {}
     /// the «Голос» slider, 0...1
     var volume: Float = 1 { didSet { audio?.volume = volume } }
+    /// -1 left ear only, 0 both, 1 right ear only
+    var pan: Float = 0 { didSet { audio?.pan = pan } }
     private var audio: AVAudioPlayer?
     private let synth = AVSpeechSynthesizer()
     private var finish: CheckedContinuation<Bool, Never>?
@@ -882,6 +884,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         if let clip {
             clip.delegate = self
             clip.volume = volume
+            clip.pan = pan
             audio = clip
             log("voice: playing server clip \(m.id.prefix(8)) \(String(format: "%.1f", clip.duration)) s")
             let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
@@ -897,6 +900,10 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         }
         let u = AVSpeechUtterance(string: m.text)
         u.volume = volume
+        // the synthesizer has no pan: it is given the one channel of the output instead (nil: all of them)
+        let ear = pan < 0 ? kAudioChannelLabel_Left : kAudioChannelLabel_Right
+        let channel = pan == 0 ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first?.channels?.first { $0.channelLabel == ear }
+        synth.outputChannels = channel.map { [$0] }
         u.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first ?? "en-US")
         onSpeechStart = once
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
