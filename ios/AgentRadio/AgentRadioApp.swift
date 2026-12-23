@@ -10,10 +10,14 @@ struct AgentRadioApp: App {
     #if VOICE_PROBE
     @StateObject private var probe: VoiceProbeController
     #endif
+    private let monitor: DiagMonitor
+    private let reporter = StateReporter()
 
     init() {
         Keychain.migrateOnce(accounts: [RadioPlayer.keychainAccount, RemoteStore.tokenAccount])
         let player = RadioPlayer()
+        monitor = DiagMonitor(log: player.log)
+        monitor.start()
         _radio = StateObject(wrappedValue: player)
         let store = RemoteStore(player: player)
         _store = StateObject(wrappedValue: store)
@@ -51,6 +55,16 @@ struct AgentRadioApp: App {
         let probe = VoiceProbeController(player: player, api: { [weak store] in store?.currentApi })
         _probe = StateObject(wrappedValue: probe)
         #endif
+        // the "state:" line: at once on a change, every 30 s while something plays
+        let reporter = reporter
+        Task { @MainActor [weak player, weak two] in
+            while true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let player, let two else { return }
+                let snap: StateSnapshot? = two.isActive ? two.snapshot() : player.wantsPlaying ? player.snapshot() : nil
+                reporter.tick(snap) { line, upload in player.log.add(line, upload: upload) }
+            }
+        }
         // player diagnostics to the server, like the web player: every 15 s, what the in-app log gained
         Task { @MainActor [weak player, weak store] in
             while true {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject private var radio: RadioPlayer
@@ -93,7 +94,25 @@ struct LogView: View {
         }
         .navigationTitle(Text("log.title"))
         .toolbar {
-            Button("log.copy") { UIPasteboard.general.string = log.text }
+            ToolbarItemGroup {
+                if let file = log.file {
+                    ShareLink(item: LogExport(file: file), preview: SharePreview(shareName)) { Label("log.share", systemImage: "square.and.arrow.up") }
+                }
+                Button("log.copy") { UIPasteboard.general.string = log.text }
+            }
+        }
+    }
+
+    private let shareName = "radio-log.txt"
+}
+
+/// all log files, oldest first, as one text file (built when the share sheet asks for it)
+struct LogExport: Transferable {
+    let file: LogFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .plainText) { export in
+            SentTransferredFile(try export.file.exportFile())
         }
     }
 }

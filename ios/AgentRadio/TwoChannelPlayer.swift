@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import CallKit
 import MediaPlayer
+import UIKit
 
 /// "Режим відтворення": the mixed /stream or two channels (music straight from /queue + voice from /voice/next)
 enum PlaybackMode: String, CaseIterable {
@@ -45,6 +46,7 @@ final class TwoChannelPlayer: ObservableObject {
             guard mode != oldValue else { return }
             mode.save(defaults)
             log("mode \(mode.rawValue)")
+            ui("mode \(mode.rawValue)")
             switch mode {
             case .twoChannels: if radio.wantsPlaying { radio.stop(); start() }
             case .stream: if isActive { stop(); radio.play() }
@@ -73,6 +75,7 @@ final class TwoChannelPlayer: ObservableObject {
             guard voiceEar != oldValue else { return }
             defaults.set(voiceEar.rawValue, forKey: Self.voiceEarKey)
             log("voice ear \(voiceEar.rawValue)")
+            ui("ear \(voiceEar.rawValue)")
             updateVoicePan()
         }
     }
@@ -98,34 +101,56 @@ final class TwoChannelPlayer: ObservableObject {
         return (Float(m / top), Float(v / top))
     }
 
+    /// The user's switch, lock screen, headset or headphones-out. Turning it on always wins: a stale hold and yield are cleared
+    /// (not during a call), the session is activated again, the keep-alive restarted, the music played.
     func setMusicOn(_ on: Bool, _ why: String) {
         if on { voiceChannel?.release("route", why) }
-        guard on != musicOn else { return }
-        musicOn = on
-        defaults.set(on, forKey: Self.musicOnKey)
-        log("music switch \(on ? "on" : "off") (\(why))")
-        musicChannel?.setUserPaused(!on)
-        updateVoicePan()
+        let changed = on != musicOn
+        if changed {
+            musicOn = on
+            defaults.set(on, forKey: Self.musicOnKey)
+            log("music switch \(on ? "on" : "off") (\(why))")
+        }
+        if on {
+            if !userTakesOver(why) { musicChannel?.setUserPaused(false) }
+        } else if changed {
+            musicChannel?.setUserPaused(true)
+            afterMusicOff(why)
+        }
+        if changed { updateVoicePan() }
     }
 
-    func setMusicLevel(_ level: Double) {
+    func setMusicLevel(_ level: Double, fromUI: Bool = true) {
         musicLevel = min(max(level, 0), 1)
         defaults.set(musicLevel, forKey: Self.musicLevelKey)
         musicChannel?.setVolume(speaking ? musicBase * Self.duckVolume : musicBase)
+        if fromUI { logSlider("music", musicLevel) }
     }
 
-    func setVoiceLevel(_ level: Double) {
+    func setVoiceLevel(_ level: Double, fromUI: Bool = true) {
         voiceLevel = min(max(level, 0), 1)
         defaults.set(voiceLevel, forKey: Self.voiceLevelKey)
         voicePlayback?.volume = voiceBase
+        if fromUI { logSlider("voice", voiceLevel) }
+    }
+
+    /// a slider is logged once it stops moving for 1 s
+    private var sliderLogs: [String: Task<Void, Never>] = [:]
+    private func logSlider(_ name: String, _ value: Double) {
+        sliderLogs[name]?.cancel()
+        sliderLogs[name] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.ui("slider \(name) level=\(Int((value * 100).rounded()))% gain=\(String(format: "%.2f", Self.gain(value)))")
+        }
     }
 
     /// first run only: start from the balance set on the station, after that the phone keeps its own
     func adoptStationLevels(musicDb: Double, voiceDb: Double) {
         guard defaults.object(forKey: Self.musicLevelKey) == nil, defaults.object(forKey: Self.voiceLevelKey) == nil else { return }
         let b = Self.bases(musicDb: musicDb, voiceDb: voiceDb)
-        setMusicLevel(Double(b.music).squareRoot())
-        setVoiceLevel(Double(b.voice).squareRoot())
+        setMusicLevel(Double(b.music).squareRoot(), fromUI: false)
+        setVoiceLevel(Double(b.voice).squareRoot(), fromUI: false)
     }
 
     private let radio: RadioPlayer
@@ -140,6 +165,19 @@ final class TwoChannelPlayer: ObservableObject {
     private(set) var departure: Task<Void, Never>?
     private var otherAudioTask: Task<Void, Never>?
     private var silent: AVAudioPlayer?
+    private var tracker = InterruptionTracker()
+    private var watchdog = PlaybackWatchdog()
+    private var hintOverride = false
+    private var lastProbe: Date?
+    private var sessionOK = false
+    private var tick = 0
+    private var rebuildTask: Task<Void, Never>?
+    private var activationTask: Task<Void, Never>?
+    private var activationThens: [() -> Void] = []
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var bgUntil = Date.distantPast
+    private var bgEnd: Task<Void, Never>?
+    @Published private(set) var status: TwoChannelStatus = .playing
     private var cancellables = Set<AnyCancellable>()
     private var observers: [NSObjectProtocol] = []
 
@@ -170,13 +208,23 @@ final class TwoChannelPlayer: ObservableObject {
     }
 
     func log(_ message: String) { radio.log.add("2ch: \(message)") }
+    /// a user action from the screen
+    func ui(_ message: String) { radio.log.add("ui: \(message)") }
 
-    func toggle() { isActive ? stop() : start() }
+    func toggle() {
+        ui("\(isActive ? "stop" : "play") pressed mode=\(mode.rawValue)")
+        isActive ? stop() : start()
+    }
 
-    func start() {
+    func start(rebuilt: Bool = false) {
         guard !isActive else { return }
         guard api() != nil else { log("not signed in"); return }
         if radio.wantsPlaying { log("radio was playing, stopping it"); radio.stop() }
+        if !rebuilt { watchdog.reset() }
+        tracker.clear()
+        hintOverride = false
+        lastProbe = nil
+        tick = 0
         isActive = true
         RadioPlayer.remoteSuppressed = true
         // as verified: a mixable session and the silent loop first, the exclusive session once the music runs
@@ -212,6 +260,7 @@ final class TwoChannelPlayer: ObservableObject {
             self.endDuck()
         }
         playback.volume = voiceBase
+        playback.reactivate = { [weak self] in self?.configureSession(duck: true) }
         voicePlayback = playback
 
         let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)
@@ -223,26 +272,27 @@ final class TwoChannelPlayer: ObservableObject {
         music.start()
         voice.start()
         configureSession(duck: false)
-        // pause our music while another app plays its own (Reels): the system hints that secondary audio should be silent
+        // once a second: other apps' audio, stale holds, the keep-alive loop, the watchdog, the voice poll
         otherAudioTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, let m = self.musicChannel else { return }
-                let other = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
-                let audible = m.isPlaying && !m.userPaused
-                if audible != self.musicAudible { self.musicAudible = audible }
-                if other != m.yielded, !self.inCall, !self.micTaken {
-                    self.log("other app audio \(other ? "started" : "stopped")")
-                    m.yieldToOtherAudio(other)
-                    if !self.speaking { self.configureSession(duck: false) }
-                    self.restartKeepAlive("other app audio \(other ? "started" : "stopped")")
-                }
+                guard let self, self.isActive else { return }
+                self.supervise()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
     }
 
     func stop() {
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        teardown()
+    }
+
+    private func teardown() {
         guard isActive else { return }
+        cancelActivation()
+        tracker.clear()
+        sessionOK = false
         isActive = false
         otherAudioTask?.cancel()
         otherAudioTask = nil
@@ -265,6 +315,24 @@ final class TwoChannelPlayer: ObservableObject {
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false)", error) }
         log("stopped")
+    }
+
+    /// stop and start again, keeping the music switch, the folder choice and the second of a phone file
+    private func rebuild(_ why: String) {
+        guard isActive else { return }
+        log("rebuild: \(why)")
+        let resume = musicChannel?.localPosition()
+        teardown()
+        let departed = departure
+        rebuildTask = Task { [weak self] in
+            // DELETE voice/device must not land after the new poll registers the device again
+            _ = await withDeadline(3) { await departed?.value }
+            guard let self, !Task.isCancelled else { return }
+            self.rebuildTask = nil
+            self.start(rebuilt: true)
+            self.musicChannel?.forcedResume = resume
+            self.watchdog.clearTracking()
+        }
     }
 
     /// plays the picked phone folder (nil: back to the server's queue); the server source is set to silence by the UI
@@ -305,36 +373,114 @@ final class TwoChannelPlayer: ObservableObject {
         log("\(what) error code=\(e.code) domain=\(e.domain) \(e.localizedDescription)")
     }
 
-    private func configureSession(duck: Bool) {
+    @discardableResult
+    private func configureSession(duck: Bool) -> Bool {
         let s = AVAudioSession.sharedInstance()
         do {
             // our own music playing: be the main (non-mixable) audio so the headset buttons and Now Playing come to us
             if let m = musicChannel, !m.yielded {
                 try s.setCategory(.playback, mode: .default, options: [])
                 try s.setActive(true)
+                sessionOK = true
                 log("session .playback exclusive (own music) active")
-                return
+                return true
             }
             try s.setCategory(.playback, mode: .default, options: duck ? [.mixWithOthers, .duckOthers] : [.mixWithOthers])
             try s.setActive(true)
+            sessionOK = true
             log("session .playback \(duck ? "mixWithOthers+duckOthers" : "mixWithOthers") active")
-        } catch { logSession("session config", error) }
+            return true
+        } catch {
+            sessionOK = false
+            logSession("session config", error)
+            return false
+        }
+    }
+
+    /// Activates the session; when that fails ('!pla' and others) it is retried after 0.5, 1, 2, 4, 8 s, then every 30 s, until it
+    /// works or a new interruption or a call cancels it. `then` runs after the success (holds are released only then).
+    private func activateWithRetry(_ why: String, then: @escaping () -> Void = {}) {
+        activationThens.append(then)
+        if activationTask != nil { return }
+        if configureSession(duck: speaking) { runActivated(); return }
+        holdBackground("activation retry", seconds: 40)
+        log("session: activation failed (\(why)), retrying")
+        activationTask = Task { [weak self] in
+            var attempt = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(ActivationRetry.delay(attempt: attempt) * 1_000_000_000))
+                attempt += 1
+                guard let self, !Task.isCancelled, self.isActive else { return }
+                if self.configureSession(duck: self.speaking) {
+                    self.log("session: activated after \(attempt) retries (\(why))")
+                    self.activationTask = nil
+                    self.runActivated()
+                    return
+                }
+                self.holdBackground("activation retry", seconds: 40)
+            }
+        }
+    }
+
+    private func runActivated() {
+        let list = activationThens
+        activationThens = []
+        list.forEach { $0() }
+    }
+
+    private func cancelActivation() {
+        activationTask?.cancel()
+        activationTask = nil
+        activationThens = []
+    }
+
+    /// keeps the app running for a while (a gap in the audio must not suspend it)
+    private func holdBackground(_ why: String, seconds: TimeInterval) {
+        if bgTask == .invalid {
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "radio-\(why)") { [weak self] in
+                Task { @MainActor in self?.releaseBackground() }
+            }
+        }
+        let until = Date().addingTimeInterval(seconds)
+        guard until > bgUntil else { return }
+        bgUntil = until
+        bgEnd?.cancel()
+        bgEnd = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.releaseBackground()
+        }
+    }
+
+    private func releaseBackground() {
+        bgEnd?.cancel()
+        bgEnd = nil
+        bgUntil = .distantPast
+        guard bgTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(bgTask)
+        bgTask = .invalid
     }
 
     /// gives the music (ours or other apps') its volume back after a phrase
     private func endDuck() {
+        musicChannel?.setVolume(musicBase)
         if let music = musicChannel, music.isPlaying {
             // our own music: duck by volume, keep the session active so it keeps playing
-            music.setVolume(musicBase)
             log("music volume back to 1")
-            if isActive { configureSession(duck: false) }
+            if isActive { activateWithRetry("duck end") }
             return
         }
-        musicChannel?.setVolume(musicBase)
-        // give the other audio its volume back
-        silent?.pause()
-        do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false) after speech", error) }
-        if isActive { configureSession(duck: false); silent?.play() }
+        // only another app's audio that we ducked needs the session deactivated to get its volume back; otherwise the session
+        // stays active, so the loop keeps the app alive and the next message arrives in the background
+        if AVAudioSession.sharedInstance().isOtherAudioPlaying {
+            holdBackground("duck end", seconds: 20)
+            silent?.pause()
+            do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch { logSession("setActive(false) after speech", error) }
+            sessionOK = false
+            if isActive { activateWithRetry("after speech") { [weak self] in self?.restartKeepAlive("after speech") } }
+        } else if isActive {
+            activateWithRetry("duck end") { [weak self] in self?.restartKeepAlive("duck end") }
+        }
     }
 
     /// keeps the app alive in the background so it can poll; plays zeros, so nothing is audible
@@ -354,20 +500,30 @@ final class TwoChannelPlayer: ObservableObject {
             let p = try AVAudioPlayer(data: wav)
             p.numberOfLoops = -1
             p.volume = 1
-            p.play()
-            silent = p
-            log("silent loop keeps the app alive in the background")
+            if p.play() {
+                silent = p
+                log("silent loop keeps the app alive in the background")
+            } else {
+                silent = nil
+                log("silent loop: play() returned false")
+            }
         } catch { logSession("silent loop", error) }
         #endif
     }
 
-    private func restartKeepAlive(_ why: String) {
-        guard Self.keepAlive, isActive else { return }
-        if silent?.isPlaying == true { return }
-        if silent?.play() == true { log("keep-alive resumed (\(why))"); return }
+    /// "restarted" is logged only when the loop really plays; otherwise the session is activated again and it is tried again
+    @discardableResult
+    private func restartKeepAlive(_ why: String) -> Bool {
+        guard Self.keepAlive, isActive else { return true }
+        if silent?.isPlaying == true { return true }
+        if sessionOK, silent?.play() == true, silent?.isPlaying == true { log("keep-alive resumed (\(why))"); return true }
         silent = nil
-        startSilentLoop()
-        log("keep-alive restarted (\(why))")
+        if sessionOK { startSilentLoop() }
+        if silent?.isPlaying == true { log("keep-alive restarted (\(why))"); return true }
+        log("keep-alive NOT playing (\(why)) session=\(sessionOK ? "active" : "inactive")")
+        // an active session with a loop that will not play is tried again by the next tick; an inactive one is activated first
+        if !sessionOK { activateWithRetry("keep-alive: \(why)") { [weak self] in self?.restartKeepAlive("after activation") } }
+        return false
     }
 
     #if BACKGROUND_KEEPALIVE
@@ -378,13 +534,135 @@ final class TwoChannelPlayer: ObservableObject {
     /// our music is audible now (not silence, not paused, not yielding to another app)
     @Published private(set) var musicAudible = false
 
+    /// music went off (switch, headset, lock screen, headphones out): only the loop keeps the app alive now, so the session and the
+    /// loop are checked at once, after 1 s and after 5 s, and the app is kept running meanwhile
+    private func afterMusicOff(_ why: String) {
+        guard isActive else { return }
+        holdBackground("music off", seconds: 15)
+        for delay in [0.0, 1, 5] {
+            Task { [weak self] in
+                if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                guard let self, self.isActive, !self.musicOn else { return }
+                self.checkLoop("music off (\(why)) +\(Int(delay)) s")
+            }
+        }
+    }
+
+    private func checkLoop(_ why: String) {
+        let blocked = inCall || micTaken || ReplyAudio.recording || activationTask != nil
+        switch LoopHealth.decide(keepAlive: Self.keepAlive, loopPlaying: silent?.isPlaying == true, sessionActive: sessionOK, blocked: blocked) {
+        case .none: break
+        case .reactivateSession:
+            log("loop check (\(why)): session inactive, activating")
+            activateWithRetry(why) { [weak self] in self?.restartKeepAlive(why) }
+        case .restartLoop:
+            log("loop check (\(why)): loop not playing, restarting")
+            restartKeepAlive(why)
+        }
+    }
+
+    // MARK: - Supervisor (once a second)
+
+    private var micTaken: Bool { tracker.micTaken }
+
+    private var supervising = false
+
+    private func supervise(now: Date = Date()) {
+        guard isActive, let m = musicChannel, !supervising else { return }
+        supervising = true
+        defer { supervising = false }
+        tick += 1
+        let session = AVAudioSession.sharedInstance()
+        // another app plays media (Reels): the system hints that secondary audio should be silent. An explicit user play over
+        // an ongoing hint is not undone; a new false -> true flip yields as before
+        let hint = session.secondaryAudioShouldBeSilencedHint
+        if !hint { hintOverride = false }
+        let other = hint && !hintOverride
+        let audible = m.isPlaying && !m.userPaused
+        if audible != musicAudible { musicAudible = audible }
+        if other != m.yielded, !inCall, !micTaken {
+            log("other app audio \(other ? "started" : "stopped")")
+            m.yieldToOtherAudio(other)
+            if !speaking { activateWithRetry("other app audio \(other ? "started" : "stopped")") }
+            restartKeepAlive("other app audio \(other ? "started" : "stopped")")
+        }
+        // watchdog: music that is wanted must move
+        let wants = musicOn && !m.yielded && !inCall && !micTaken && !ReplyAudio.recording && m.expectsItem && !m.sourceIsSilence
+        let holdOff = m.retryPending || (!m.isLocal && !NetworkMonitor.shared.online)
+        let action = watchdog.tick(wants: wants, position: m.watchPosition, status: m.watchStatus, now: now, holdOff: holdOff)
+        switch action {
+        case .none: break
+        case .reopen:
+            log("watchdog: no progress for \(Int(watchdog.stuckSeconds(at: now))) s, reopening")
+            m.reopen("watchdog")
+        case .restart:
+            log("watchdog: still no progress, rebuilding the mode")
+            rebuild("watchdog")
+            return
+        }
+        let progressing = wants && audible && watchdog.stuckSeconds(at: now) < 2 && m.watchPosition != nil
+        reconcileHolds(progressing: progressing)
+        if micTaken { maybeRecover(.timer, now: now) }
+        // keep-alive loop and session, voice poll
+        checkLoop("tick")
+        voiceChannel?.supervise(now: now)
+        // what the remote shows
+        let voice = voiceChannel
+        let stalled = VoiceStall.stalled(fifo: voice?.fifoCount ?? 0, held: voice?.held ?? false, waitingSince: voice?.waitingSince, lastPlayed: voice?.lastPlayedAt, now: now)
+        let loopProblem = Self.keepAlive && silent?.isPlaying != true && !audible
+        let new = TwoChannelStatus.compute(inCall: inCall, held: m.yielded || micTaken, musicOn: musicOn, sourceSilence: m.sourceIsSilence,
+                                           wants: wants, stuckSeconds: watchdog.stuckSeconds(at: now),
+                                           pollsFailing: (voice?.pollAge(now) ?? 0) > 60, voiceProblem: stalled, loopProblem: loopProblem)
+        if new != status { status = new }
+    }
+
+    /// holds that outlived their reason are released (each correction is logged)
+    private func reconcileHolds(progressing: Bool) {
+        guard let voice = voiceChannel, voice.held, activationTask == nil else { return }
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let external = outputs.contains { $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver }
+        let stale = HoldReconcile.stale(holds: voice.holdKeys, inCall: inCall, micTaken: micTaken, musicProgressing: progressing, routeExternal: external)
+        for (key, why) in stale {
+            log("hold \"\(key)\" is stale (\(why)), releasing")
+            if key == "interruption" { tracker.clear() }
+            voice.release(key, "stale: \(why)")
+        }
+    }
+
+    // MARK: - Interruptions
+
+    private static func routeIsHFP() -> Bool {
+        let r = AVAudioSession.sharedInstance().currentRoute
+        return (r.inputs + r.outputs).contains { $0.portType == .bluetoothHFP }
+    }
+
+    private static func routeText() -> String {
+        let r = AVAudioSession.sharedInstance().currentRoute
+        return "out=\(r.outputs.map { $0.portType.rawValue }) in=\(r.inputs.map { $0.portType.rawValue })"
+    }
+
     private func registerInterruption() {
-        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             Task { @MainActor in self?.interruption(n) }
         })
-        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+        observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
             let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { @MainActor in self?.routeChanged(raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))) }
+        })
+        // after these all AVPlayer / AVAudioPlayer objects are dead: everything is rebuilt
+        observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereLostNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.log("media services were LOST") }
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.log("media services were RESET")
+                self.rebuild("media services reset")
+            }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.becameActive() }
         })
     }
 
@@ -397,7 +675,16 @@ final class TwoChannelPlayer: ObservableObject {
 
     /// headphones out: the voice must not go on through the speaker (private text); hold it until they are back or play is pressed
     private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
-        guard isActive, let reason else { return }
+        guard isActive else { return }
+        // the headset mic route went away while another app held the audio: the mic looks free
+        if micTaken, tracker.routeChanged(hfp: Self.routeIsHFP()) {
+            log("route left HFP while held, checking in 0.5 s")
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                self?.maybeRecover(.route)
+            }
+        }
+        guard let reason else { return }
         if reason == .oldDeviceUnavailable {
             log("route lost: holding the voice, pausing the music")
             voiceChannel?.hold("route", "route lost")
@@ -412,15 +699,19 @@ final class TwoChannelPlayer: ObservableObject {
         guard isActive else { return }
         let t = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 99
         let reason = (n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
+        let options = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(String.init) ?? "none"
+        let suspended = (n.userInfo?[AVAudioSessionInterruptionWasSuspendedKey] as? Bool).map(String.init) ?? "none"
         let media = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
-        log("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason) otherMedia=\(media) call=\(inCall)")
+        log("interruption \(t == 1 ? "began" : t == 0 ? "ended" : "type \(t)") reason=\(reason) options=\(options) wasSuspended=\(suspended) otherMedia=\(media) call=\(inCall) app=\(DiagMonitor.appState) \(Self.routeText())")
         // a call or Reels stops the clip without a delegate callback: end it as failed so the queue and the duck do not hang
         if t == 1, speaking { log("voice: clip interrupted"); voicePlayback?.cancel() }
         if t == 1 {
+            cancelActivation()
+            sessionOK = false
             if inCall || !media {
                 if !speaking { cutVoice() }   // a clip still loading must not start under the call or the recorder
                 // a phone call, dictation or a voice recorder: no sound from us at all until it ends
-                micTaken = true
+                tracker.began(now: Date(), hfp: Self.routeIsHFP())
                 voiceChannel?.hold("interruption", inCall ? "phone call" : "another app took the audio (mic?)")
                 musicChannel?.yieldToOtherAudio(true)
                 return
@@ -428,23 +719,85 @@ final class TwoChannelPlayer: ObservableObject {
             if let m = musicChannel {
                 // another app plays media (Reels): our music yields, voice goes on over it as a mixable session
                 m.yieldToOtherAudio(true)
-                configureSession(duck: false)
                 // the interruption stopped our players, the keep-alive loop too: without it iOS suspends us under Reels
-                restartKeepAlive("interruption began")
+                activateWithRetry("interruption began") { [weak self] in self?.restartKeepAlive("interruption began") }
             }
         }
         if t == 0 {
-            micTaken = false
-            voiceChannel?.release("interruption", "interruption ended")
-            if inCall { return }
-            configureSession(duck: speaking); restartKeepAlive("interruption ended")
+            if inCall { tracker.clear(); voiceChannel?.release("interruption", "interruption ended during a call"); return }
+            // the hold is released only after the session is active again
+            activateWithRetry("interruption ended") { [weak self] in self?.finishInterruption("interruption ended") }
         }
+    }
+
+    /// the audio is ours again: the hold goes, the music is let go (the next second un-yields it), the loop restarts
+    private func finishInterruption(_ how: String) {
+        tracker.clear()
+        lastProbe = nil
+        voiceChannel?.release("interruption", how)
+        guard !inCall else { return }
+        restartKeepAlive(how)
+        supervise()
+    }
+
+    /// An interruption .began without .ended (iOS does not guarantee it) would hold everything for good. Our own app in the
+    /// foreground and active is the strong signal; leaving the headset mic route is another. Never during a call or a reply.
+    private func maybeRecover(_ trigger: InterruptionRecovery.Trigger, now: Date = Date()) {
+        guard isActive, micTaken else { return }
+        let s = AVAudioSession.sharedInstance()
+        let input = InterruptionRecovery.Input(
+            trigger: trigger, micTaken: micTaken, since: tracker.since, hfpSeen: tracker.hfpSeen, hfpNow: Self.routeIsHFP(),
+            inCall: inCall, recording: ReplyAudio.recording, appActive: UIApplication.shared.applicationState == .active,
+            hint: s.secondaryAudioShouldBeSilencedHint, otherAudioPlaying: s.isOtherAudioPlaying, recovering: activationTask != nil,
+            lastProbe: lastProbe, now: now)
+        guard InterruptionRecovery.shouldRecover(input) else { return }
+        lastProbe = now
+        let held = tracker.since.map { Int(now.timeIntervalSince($0)) } ?? 0
+        log("stale interruption: recovering (\(trigger.rawValue), held \(held) s, hfpSeen=\(tracker.hfpSeen), \(Self.routeText()))")
+        activateWithRetry("stale interruption (\(trigger.rawValue))") { [weak self] in
+            self?.log("stale interruption: session active, treating it as ended")
+            self?.finishInterruption("stale interruption")
+        }
+    }
+
+    /// back in the foreground: the app may have been suspended; everything is checked again
+    private func becameActive() {
+        guard isActive else { return }
+        log("foreground: checking")
+        voiceChannel?.pollNow(olderThan: 40)
+        if micTaken {
+            maybeRecover(.foreground)
+            // the route change can arrive just after the foreground
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self?.maybeRecover(.foreground)
+            }
+        } else if !inCall {
+            activateWithRetry("foreground") { [weak self] in self?.restartKeepAlive("foreground") }
+        }
+        supervise()
+    }
+
+    /// an explicit user play wins over every hold and yield (not over a call); false when a call is going on
+    @discardableResult
+    private func userTakesOver(_ why: String) -> Bool {
+        guard isActive else { return true }
+        if inCall { log("user play ignored by the audio: on a call (\(why))"); return false }
+        let hint = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+        hintOverride = hint
+        watchdog.reset()
+        cancelActivation()
+        if micTaken { log("user play clears the interruption hold (\(why))") }
+        tracker.clear()
+        voiceChannel?.release("interruption", "user play")
+        voiceChannel?.release("call", "user play")
+        musicChannel?.userPlay()
+        activateWithRetry("user play") { [weak self] in self?.restartKeepAlive("user play") }
+        return true
     }
 
     // MARK: - Phone calls
 
-    /// a non-media interruption (dictation, a recorder) is active
-    private var micTaken = false
     private let callObserver = CXCallObserver()
     private lazy var callDelegate = CallWatch { [weak self] in self?.callsChanged() }
     private var inCall: Bool { callObserver.calls.contains { !$0.hasEnded } }
@@ -456,15 +809,19 @@ final class TwoChannelPlayer: ObservableObject {
     /// during any call (phone, FaceTime, WhatsApp via CallKit) the radio makes no sound: voice held, the playing clip cut
     private func callsChanged() {
         guard isActive else { return }
+        log("call state changed: inCall=\(inCall) calls=\(callObserver.calls.count)")
         if inCall {
+            cancelActivation()
             voiceChannel?.hold("call", "phone call")
             cutVoice("clip cut by a call")
             musicChannel?.yieldToOtherAudio(true)
         } else {
-            voiceChannel?.release("call", "call ended")
-            micTaken = false
-            voiceChannel?.release("interruption", "call ended")
-            configureSession(duck: speaking); restartKeepAlive("call ended")
+            // the holds go once the session is active again
+            activateWithRetry("call ended") { [weak self] in
+                guard let self else { return }
+                self.voiceChannel?.release("call", "call ended")
+                self.finishInterruption("call ended")
+            }
         }
     }
 
@@ -476,13 +833,16 @@ final class TwoChannelPlayer: ObservableObject {
         for (name, command) in list {
             command.addTarget { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.isActive, let m = self.musicChannel else { return }
-                    self.log("remote command \(name)")
+                    guard let self else { return }
+                    self.log("remote command \(name) active=\(self.isActive) musicOn=\(self.musicOn)")
+                    guard self.isActive, let m = self.musicChannel else { return }
                     switch name {
                     case "play":
                         self.setMusicOn(true, "play pressed")
                     // the system may keep sending pause for the headset press; pause while paused means resume
                     case "pause", "togglePlayPause":
+                        // the headset itself may send pause while its mic opens: that must not start the music into a dictation
+                        if self.micTaken, Self.routeIsHFP() { self.log("\(name) ignored: the headset mic is in use"); return }
                         // pause only what is audible now; pause on silent music (switch off, paused) means resume
                         let pause = m.isPlaying && !m.userPaused
                         self.setMusicOn(!pause, "\(name) pressed")
@@ -493,6 +853,47 @@ final class TwoChannelPlayer: ObservableObject {
                 return .success
             }
         }
+    }
+
+    // MARK: - State line
+
+    func snapshot(now: Date = Date()) -> StateSnapshot {
+        var s = StateSnapshot()
+        let a = AVAudioSession.sharedInstance()
+        let m = musicChannel, v = voiceChannel
+        s.add("mode", "2ch")
+        s.add("active", isActive ? 1 : 0)
+        s.add("status", "\(status)")
+        s.add("musicOn", musicOn ? 1 : 0)
+        s.add("yielded", m?.yielded == true ? 1 : 0)
+        s.add("micTaken", micTaken ? 1 : 0)
+        s.add("inCall", inCall ? 1 : 0)
+        s.add("holds", v?.holdKeys.isEmpty == false ? v!.holdKeys.joined(separator: ",") : "-")
+        s.add("speaking", speaking ? 1 : 0)
+        s.add("fifo", v?.fifoCount ?? 0)
+        s.add("drain", v?.drainRunning == true ? 1 : 0)
+        if let c = v?.currentClip {
+            s.add("clip", "\(c.id.prefix(8))@\(String(format: "%.1f", voicePlayback?.clipPosition ?? -1))", volatile: true)
+        } else { s.add("clip", "-") }
+        s.add("voiceAge", v?.lastPlayedAt.map { "\(Int(now.timeIntervalSince($0)))s" } ?? "-", volatile: true)
+        m?.addDiag(to: &s)
+        let stuck = watchdog.stuckSeconds(at: now)
+        s.add("progress", stuck < 3 ? "ok" : "stuck")
+        s.add("stuck", "\(Int(stuck))s", volatile: true)
+        s.add("vvol", String(format: "%.2f", voiceBase))
+        s.add("loop", silent?.isPlaying == true ? 1 : 0)
+        s.add("sessionOK", sessionOK ? 1 : 0)
+        s.add("cat", "\(a.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: ""))/\(a.categoryOptions.contains(.mixWithOthers) ? "mix" : "")\(a.categoryOptions.contains(.duckOthers) ? "+duck" : "")")
+        s.add("hint", a.secondaryAudioShouldBeSilencedHint ? 1 : 0)
+        s.add("otherAudio", a.isOtherAudioPlaying ? 1 : 0)
+        s.add("route", Self.routeText())
+        let age = v?.pollAge(now) ?? 0
+        s.add("pollAge", "\(Int(age))s", volatile: true)
+        s.add("pollsOk", age < 60 ? 1 : 0)
+        s.add("app", DiagMonitor.appState)
+        s.add("sysVol", String(format: "%.2f", a.outputVolume))
+        s.add("net", NetworkMonitor.shared.online ? "up" : "down")
+        return s
     }
 }
 

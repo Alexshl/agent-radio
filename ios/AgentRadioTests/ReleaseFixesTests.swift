@@ -34,11 +34,11 @@ final class DiagBatchTests: XCTestCase {
 
     func testPutBackKeepsTheLimitAndDropsTheOldest() {
         let log = EventLog()
-        for i in 0..<190 { log.add("new \(i)") }
+        for i in 0..<(EventLog.pendingLimit - 10) { log.add("new \(i)") }
         log.putBack((0..<30).map { (Double($0), "old \($0)") })
-        XCTAssertEqual(log.pending.count, 200)
+        XCTAssertEqual(log.pending.count, EventLog.pendingLimit)
         XCTAssertEqual(log.pending.first?.msg, "old 20")
-        XCTAssertEqual(log.pending.last?.msg, "new 189")
+        XCTAssertEqual(log.pending.last?.msg, "new \(EventLog.pendingLimit - 11)")
         XCTAssertFalse(log.pending.contains { $0.msg == "old 19" })
     }
 

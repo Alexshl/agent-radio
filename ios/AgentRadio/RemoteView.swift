@@ -24,12 +24,12 @@ struct RemoteView: View {
                 ToolbarItem(placement: .topBarLeading) { if store.signedIn { StatusPill() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button { showLog = true } label: { Label("log.title", systemImage: "list.bullet.rectangle") }
+                        Button { radio.log.add("ui: log opened"); showLog = true } label: { Label("log.title", systemImage: "list.bullet.rectangle") }
                         #if VOICE_PROBE
                         Button { showProbe = true } label: { Label("Проверка голоса", systemImage: "waveform.badge.mic") }
                         #endif
                         if store.signedIn {
-                            Button(role: .destructive) { store.signOut() } label: {
+                            Button(role: .destructive) { radio.log.add("ui: sign out"); store.signOut() } label: {
                                 Label("menu.signout", systemImage: "rectangle.portrait.and.arrow.right")
                             }
                         }
@@ -44,6 +44,7 @@ struct RemoteView: View {
         }
         .onAppear { store.start() }
         .onChange(of: phase) { _, p in
+            radio.log.add("scene: \(p)")
             if p == .active { store.start(); Task { await store.refresh() } } else if p == .background { store.stop() }
         }
         .alert(Text(verbatim: store.notice ?? ""), isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
@@ -149,6 +150,7 @@ private struct LiveState: View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let (text, color) = state(at: ctx.date)
             Text(verbatim: text).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(color)
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
         .onAppear { sync() }
         .onChange(of: radio.isPlaying) { _ in sync() }
@@ -161,7 +163,17 @@ private struct LiveState: View {
 
     private func state(at now: Date) -> (String, Color) {
         // no /stream is open in two-channel mode, so there is no stream state to show
-        if twoChannel.isActive { return (tr("live.twoChannels"), .green) }
+        if twoChannel.isActive {
+            switch twoChannel.status {
+            case .playing: return (tr("live.twoChannels"), .green)
+            case .voiceOnly: return (tr("live.voiceOnly"), .green)
+            case .recovering: return (tr("live.recovering"), .yellow)
+            case .paused: return (tr("live.paused"), .secondary)
+            case .onCall: return (tr("live.onCall"), .secondary)
+            case .noServer: return (tr("live.noServer"), .red)
+            case .problem: return (tr("live.problem"), .orange)
+            }
+        }
         if !radio.wantsPlaying { return (tr("live.notListening"), .secondary) }
         if store.live?.up == false { return (tr("live.unavailable"), .red) }
         if radio.isPlaying { return (tr("live.live"), .green) }
@@ -183,7 +195,10 @@ private struct NowSection: View {
     var body: some View {
         Section {
             HStack(spacing: 16) {
-                Button { if twoChannels { twoChannel.toggle() } else { radio.toggle() }; Task { await store.refresh() } } label: {
+                Button {
+                    if twoChannels { twoChannel.toggle() } else { radio.log.add("ui: \(radio.wantsPlaying ? "stop" : "play") pressed mode=stream"); radio.toggle() }
+                    Task { await store.refresh() }
+                } label: {
                     ZStack {
                         Circle().fill(Color.accentColor)
                         if !twoChannels && radio.wantsPlaying && !radio.isPlaying {
@@ -207,7 +222,7 @@ private struct NowSection: View {
                     Text(verbatim: (twoChannel.isActive ? twoChannel.note : nil) ?? store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
                     LiveState()
-                    if twoChannel.isActive, !twoChannel.musicOn {
+                    if twoChannel.isActive, !twoChannel.musicOn, twoChannel.status == .voiceOnly {
                         Text("now.musicOff")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -248,7 +263,7 @@ private struct LevelsSection: View {
             if twoChannel.mode == .twoChannels {
                 deviceLevel("levels.voice", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
                 deviceLevel("levels.music", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
-                            on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.setMusicOn($0, "switch") }))
+                            on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.ui("music switch \($0 ? "on" : "off")"); twoChannel.setMusicOn($0, "switch") }))
                 Text("levels.deviceNote")
                     .font(.caption).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
@@ -326,7 +341,12 @@ private struct LevelsSection: View {
         VStack(alignment: .leading, spacing: 2) {
             let label = Label { Text(LocalizedStringKey(title)) } icon: { Image(systemName: icon) }
             if let on { Toggle(isOn: on) { label } } else { label }
-            Slider(value: value, in: range, step: 1) { editing in if !editing { save() } }
+            Slider(value: value, in: range, step: 1) { editing in
+                if !editing {
+                    radio.log.add("ui: slider \(title) = \(Int(value.wrappedValue)) dB")
+                    save()
+                }
+            }
                 .disabled(on?.wrappedValue == false)
             Text(verbatim: tr("levels.db", value.wrappedValue))
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -599,6 +619,7 @@ private struct PhoneFolders: View {
     @EnvironmentObject private var store: RemoteStore
     @EnvironmentObject private var library: LocalLibrary
     @EnvironmentObject private var twoChannel: TwoChannelPlayer
+    @EnvironmentObject private var radio: RadioPlayer
     @State private var picking = false
 
     var body: some View {
@@ -617,6 +638,7 @@ private struct PhoneFolders: View {
                 let on = library.selectedId == f.id
                 Button {
                     guard !on else { return }
+                    radio.log.add("ui: phone folder select id=\(f.id.prefix(8))")
                     library.select(f.id)
                     store.setSource(.silence, key: "local:\(f.id)")
                 } label: {
@@ -635,12 +657,13 @@ private struct PhoneFolders: View {
                 }
                 .buttonStyle(.borderless)
                 .swipeActions {
-                    Button(role: .destructive) { library.remove(f.id) } label: { Label("phone.remove", systemImage: "trash") }
+                    Button(role: .destructive) { radio.log.add("ui: phone folder remove id=\(f.id.prefix(8))"); library.remove(f.id) } label: { Label("phone.remove", systemImage: "trash") }
                 }
             }
-            Button { picking = true } label: { Label("phone.add", systemImage: "folder.badge.plus") }
+            Button { radio.log.add("ui: phone folder add"); picking = true } label: { Label("phone.add", systemImage: "folder.badge.plus") }
                 .buttonStyle(.borderless)
             Toggle(isOn: $library.shuffle) { Text("phone.shuffle") }
+                .onChange(of: library.shuffle) { _, on in radio.log.add("ui: phone shuffle \(on ? "on" : "off")") }
         }
     }
 

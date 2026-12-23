@@ -94,3 +94,10 @@
 "ear.left" = "Left ear";
 "ear.right" = "Right ear";
 "ear.hint" = "While no music plays, the voice is in the chosen ear only and the other hears what is around. With music it is in both.";
+"live.voiceOnly" = "● Voice only";
+"live.recovering" = "● Recovering…";
+"live.paused" = "● Paused: sound in use";
+"live.onCall" = "● On a call";
+"live.noServer" = "● No server connection";
+"live.problem" = "● Audio problem";
+"log.share" = "Share log";

@@ -11,7 +11,7 @@ final class RadioPlayer: NSObject, ObservableObject {
     @Published private(set) var trackTitle: String?
     @Published private(set) var streamURL: URL?
 
-    let log = EventLog()
+    let log = EventLog(file: LogFile.shared)
 
     // MARK: stream quality (docs/stream-quality.md): auto | high | low
     enum Quality: String, CaseIterable { case auto, high, low }
@@ -19,6 +19,7 @@ final class RadioPlayer: NSObject, ObservableObject {
         didSet {
             UserDefaults.standard.set(quality.rawValue, forKey: "stream-quality")
             log.add("quality \(quality.rawValue)")
+            log.add("ui: quality \(quality.rawValue)")
             // the auto state belongs to the auto setting only
             auto.clear()
             autoLight = false
@@ -378,8 +379,10 @@ final class RadioPlayer: NSObject, ObservableObject {
     private func handleRouteChange(_ note: Notification) {
         let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
         let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }
-        log.add("route change reason=\(raw.map(String.init) ?? "?"), outputs=\(outputs)")
+        let route = AVAudioSession.sharedInstance().currentRoute
+        let outputs = route.outputs.map { $0.portType.rawValue }
+        let previous = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs.map { $0.portType.rawValue } ?? []
+        log.add("route change reason=\(raw.map(String.init) ?? "?"), outputs=\(outputs), inputs=\(route.inputs.map { $0.portType.rawValue }), previous=\(previous), app=\(DiagMonitor.appState)")
         if reason == .oldDeviceUnavailable {
             // two-channel mode handles the headphones itself (voice held, music switched off) and keeps its session
             if Self.remoteSuppressed { log.add("route lost: left to two-channel mode"); return }
@@ -395,17 +398,48 @@ final class RadioPlayer: NSObject, ObservableObject {
     private func registerRemoteCommands() {
         let commands = MPRemoteCommandCenter.shared()
         commands.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if !Self.remoteSuppressed { self?.play() } }
+            Task { @MainActor in
+                self?.log.add("remote command play stream=\(!Self.remoteSuppressed)")
+                if !Self.remoteSuppressed { self?.play() }
+            }
             return .success
         }
         commands.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if !Self.remoteSuppressed { self?.stop() } }
+            Task { @MainActor in
+                self?.log.add("remote command pause stream=\(!Self.remoteSuppressed)")
+                if !Self.remoteSuppressed { self?.stop() }
+            }
             return .success
         }
         commands.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if !Self.remoteSuppressed { self?.toggle() } }
+            Task { @MainActor in
+                self?.log.add("remote command togglePlayPause stream=\(!Self.remoteSuppressed)")
+                if !Self.remoteSuppressed { self?.toggle() }
+            }
             return .success
         }
+    }
+
+    /// the "state:" line of the mixed stream mode
+    func snapshot() -> StateSnapshot {
+        var s = StateSnapshot()
+        let a = AVAudioSession.sharedInstance()
+        s.add("mode", "stream")
+        s.add("wants", wantsPlaying ? 1 : 0)
+        s.add("playing", isPlaying ? 1 : 0)
+        s.add("item", player.currentItem != nil ? 1 : 0)
+        s.add("tc", "\(player.timeControlStatus.rawValue)/\(player.reasonForWaitingToPlay?.rawValue ?? "-")")
+        s.add("attempt", attempt)
+        s.add("retry", retryTask != nil ? 1 : 0)
+        s.add("light", playingLight ? 1 : 0)
+        s.add("quality", quality.rawValue)
+        s.add("hint", a.secondaryAudioShouldBeSilencedHint ? 1 : 0)
+        s.add("otherAudio", a.isOtherAudioPlaying ? 1 : 0)
+        s.add("route", a.currentRoute.outputs.map { $0.portType.rawValue })
+        s.add("app", DiagMonitor.appState)
+        s.add("sysVol", String(format: "%.2f", a.outputVolume))
+        s.add("net", NetworkMonitor.shared.online ? "up" : "down")
+        return s
     }
 
     private func updateNowPlaying() {

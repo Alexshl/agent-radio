@@ -79,6 +79,7 @@ final class VoiceReplyController: ObservableObject {
 
     /// the mic on a message: opens the reply sheet and starts recording at once
     func open(_ m: RadioInfo.Message) {
+        Api.trace?("ui: reply open session=\(m.session.prefix(8)) id=\(m.id.prefix(8))")
         message = m
         sheetOpen = true
         start(for: m.id)
@@ -86,6 +87,7 @@ final class VoiceReplyController: ObservableObject {
 
     /// the ✕ of the sheet: drops a recording or an unsent draft; a sent reply keeps waiting for the session
     func close() {
+        Api.trace?("ui: reply sheet closed")
         switch phase {
         case let .draft(id, _): discard(id); cancel()
         case .waiting, .delivered: break
@@ -175,6 +177,7 @@ final class VoiceReplyController: ObservableObject {
     }
 
     func stop() {
+        Api.trace?("ui: reply stop recording")
         guard recorder != nil else { return }
         let secs = recorder?.currentTime ?? 0
         endRecording()
@@ -184,6 +187,7 @@ final class VoiceReplyController: ObservableObject {
     }
 
     func cancel() {
+        Api.trace?("ui: reply cancel")
         run += 1
         if recorder != nil { endRecording() }
         if case let .failed(id?, _) = phase { discard(id) }
@@ -194,7 +198,7 @@ final class VoiceReplyController: ObservableObject {
     }
 
     /// uploads the kept recording again (after a failed upload)
-    func reupload() { upload() }
+    func reupload() { Api.trace?("ui: reply reupload"); upload() }
 
     private func upload() {
         guard let api = api(), let mid = messageId, let audio = try? Data(contentsOf: file) else {
@@ -232,6 +236,7 @@ final class VoiceReplyController: ObservableObject {
     }
 
     func retry(_ id: String) {
+        Api.trace?("ui: reply retry id=\(id.prefix(8))")
         guard let api = api() else { return }
         run += 1
         let my = run
@@ -248,6 +253,7 @@ final class VoiceReplyController: ObservableObject {
     private func owns(_ id: String, _ mid: String) -> Bool { messageId == mid && phase.replyId == id }
 
     func send(_ id: String, _ text: String) {
+        Api.trace?("ui: reply send id=\(id.prefix(8)) chars=\(text.count)")
         guard let api = api(), let mid = messageId else { return }
         notice = nil
         struct B: Encodable { let text: String }
@@ -294,6 +300,7 @@ final class VoiceReplyController: ObservableObject {
     }
 
     func withdraw(_ id: String) {
+        Api.trace?("ui: reply withdraw id=\(id.prefix(8))")
         guard let api = api(), let mid = messageId else { return }
         Task {
             do {
@@ -312,6 +319,7 @@ final class VoiceReplyController: ObservableObject {
     }
 
     func rerecord(_ id: String?) {
+        Api.trace?("ui: reply rerecord")
         pollTask?.cancel()
         if let id { discard(id) }
         if let m = messageId { start(for: m) }

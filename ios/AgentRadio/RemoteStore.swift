@@ -210,6 +210,14 @@ final class RemoteStore: NSObject, ObservableObject {
     func setSource(_ s: Source, key: String) {
         guard let api, busy == nil else { return }
         busy = key
+        let kind: String
+        switch s {
+        case .relay: kind = "station"
+        case .playlist: kind = "folder"
+        case .userPlaylist: kind = "playlist"
+        case .silence: kind = "silence"
+        }
+        player?.log.add("ui: source \(kind) key=\(key.prefix(8))")
         Task {
             do { try await api.setSource(s) } catch { handle(error); notice = tr("notice.switchFailed") }
             await refresh()
@@ -219,6 +227,7 @@ final class RemoteStore: NSObject, ObservableObject {
 
     func setWaitVoice(_ on: Bool) {
         guard let api else { return }
+        player?.log.add("ui: wait-voice switch \(on ? "on" : "off")")
         waitVoice = on
         Task {
             do { try await api.setWaitVoice(on) } catch { handle(error); notice = tr("notice.settingFailed") }
@@ -229,6 +238,7 @@ final class RemoteStore: NSObject, ObservableObject {
 
     func setMusic(_ on: Bool) {
         guard let api else { return }
+        player?.log.add("ui: station music switch \(on ? "on" : "off")")
         musicOn = on
         Task {
             do { try await api.setMusic(on) } catch { handle(error); notice = tr("notice.musicFailed") }
@@ -239,6 +249,7 @@ final class RemoteStore: NSObject, ObservableObject {
 
     func setLevels(music: Double? = nil, voice: Double? = nil) {
         guard let api else { return }
+        player?.log.add("ui: station levels music=\(music.map { String(format: "%.0f", $0) } ?? "-") voice=\(voice.map { String(format: "%.0f", $0) } ?? "-") dB")
         Task {
             do { try await api.setLevels(music: music, voice: voice) } catch { handle(error); notice = tr("notice.saveFailed") }
         }
@@ -246,6 +257,7 @@ final class RemoteStore: NSObject, ObservableObject {
 
     func replay(count: Int? = nil, id: String? = nil) {
         guard let api, busy == nil else { return }
+        player?.log.add("ui: replay \(id.map { "id=\($0.prefix(8))" } ?? "count=\(count ?? 1)")")
         busy = id ?? "n\(count ?? 1)"
         Task {
             do {

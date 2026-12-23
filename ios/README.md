@@ -72,6 +72,23 @@ Background keep-alive (compile flag `BACKGROUND_KEEPALIVE`):
 
 ## Reading the log
 
-Open the Log row at the bottom of the screen: the last 200 events with timestamps (interruption began/ended with raw options and reason, route changes, reconnects, errors, ICY titles). Tap "Copy log" and paste it where you need it. To learn what dictation sends: play, dictate in another app, return, and copy the log.
+Open the Log row (menu, «Журнал»): the last 1000 events with timestamps (launch info, interruptions with all fields, route changes, reconnects, errors, ICY titles, every `ui:` user action and remote command, `state:` lines). «Copy log» copies the screen, «Share log» exports all log files joined as one text file.
+
+The same lines are appended to a file on the device: `Library/Caches/logs/radio.log` (flushed at least every 2 s, on background and before termination; at 2 MB it rotates to `radio.1.log` ... `radio.4.log`; writable while the phone is locked). Tokens, `k=` values, signed url queries and message text are never logged; ids are cut to 8 characters. Pull the files from a connected phone:
+
+```
+xcrun devicectl device copy from --device <id> --domain-type appDataContainer --domain-identifier <bundle id> --source Library/Caches/logs --destination <dir>
+```
+
+Lines worth knowing: `state:` (one compact line every 30 s while playing, and at once on any change; only changes go to the server diagnostics), `http: FAIL|slow` (failed requests and those slower than 3 s), `net:`, `thermal:`, `power:`, `app:`, `scene:`, `watchdog:`, `stale interruption:`, `hold ... is stale`, `session: activation failed`. The server diagnostics file is shared and small, so routine lines (`poll ok`, the 30 s `state:`) stay in the local file.
+
+## Self-recovery of two-channel mode
+
+- An explicit user play (switch, lock screen, headset, play button) always wins: a stale interruption hold and a yield are cleared (not during a call), the session is activated again, the keep-alive restarted. An ongoing "other app plays" hint is not obeyed again until it goes false and comes back.
+- An interruption `.began` without `.ended` is recovered when the headset mic route (bluetoothHFP) is left (also in the background), on foreground with a non-HFP route, and by a 30 s timer in the foreground. While HFP is still the route, nothing is recovered by timer. Never during a call or our own recording. Recovery needs `setActive(true)` to succeed first (retries after 0.5, 1, 2, 4, 8 s, then every 30 s); only then holds are released.
+- Media services reset rebuilds the mode (music switch, folder and the second of a phone file are kept).
+- `PlaybackWatchdog`: no position progress for 15 s reopens the item, 20 s later rebuilds the mode, then back off 60 / 120 / 300 s.
+- The voice poll is restarted when it is dead or stuck; on foreground a poll older than 40 s is cut and made again. A hanging clip is stopped and retried once, a hung queue goes on, holds that outlived their reason are released. With the music off, the session and the keep-alive loop are verified at once, after 1 s and after 5 s.
+- The status line next to the play button shows the real state (music, voice only, recovering, paused, on a call, no server, audio problem).
 
 The UI is Ukrainian by default, English on phones set to English (`AgentRadio/uk.lproj`, `AgentRadio/en.lproj`: `Localizable.strings`, `Localizable.stringsdict` for the track plurals, `InfoPlist.strings` for the microphone text). `CFBundleDevelopmentRegion` stays `uk`. A test checks that both languages have the same keys and that every key used in the code exists.

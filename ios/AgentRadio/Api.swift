@@ -126,12 +126,27 @@ struct Api {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, resp) = try await Self.session.data(for: req)
+        let began = Date()
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await Self.session.data(for: req) } catch {
+            await Self.note(method, path, status: nil, error: error, since: began)
+            throw error
+        }
+        let status = (resp as? HTTPURLResponse)?.statusCode
+        await Self.note(method, path, status: status, error: nil, since: began)
         guard let http = resp as? HTTPURLResponse else { throw ApiError.bad }
         if http.statusCode == 401 { throw ApiError.unauthorized }
         if http.statusCode == 429 { throw ApiError.rateLimited }
         guard (200..<300).contains(http.statusCode) else { throw ApiError.http(http.statusCode) }
         return data
+    }
+
+    /// one log line for a failed or slow request (the long poll may be slow; the diagnostics upload itself is not logged)
+    private static func note(_ method: String, _ path: String, status: Int?, error: Error?, since: Date) async {
+        guard path != "app/diag" else { return }
+        let text = error.map { ($0 as? URLError).map { "URLError \($0.code.rawValue)" } ?? "\(type(of: $0))" }
+        guard let line = HTTPNote.line(method: method, path: path, status: status, error: text, seconds: Date().timeIntervalSince(since), longPoll: path == "app/voice/next") else { return }
+        await MainActor.run { Api.trace?(line) }
     }
 
     /// Any JSON call; `raw` sends a ready body (multipart) instead of encoding one.
@@ -150,7 +165,7 @@ struct Api {
             if http.statusCode == 401 { throw ApiError.unauthorized }
             // before the JSON body is tried as T: a 429 body is an error, whatever it decodes to
             if http.statusCode == 429 { throw ApiError.rateLimited }
-            await MainActor.run { Api.trace?("upload \(path): \(raw.0.count) B → HTTP \(http.statusCode) \(String(data: data.prefix(300), encoding: .utf8) ?? "")") }
+            await MainActor.run { Api.trace?("upload \(HTTPNote.cleanPath(path)): \(raw.0.count) B → HTTP \(http.statusCode)") }
             // the reply endpoint answers {status:'failed', error} with a 2xx or an error code with a JSON body
             if !(200..<300).contains(http.statusCode), (try? JSONDecoder().decode(T.self, from: data)) == nil { throw ApiError.http(http.statusCode) }
             return try JSONDecoder().decode(T.self, from: data)

@@ -212,6 +212,113 @@ final class MusicChannel {
         }
     }
 
+    /// an explicit user "play" (switch, lock screen, headset) wins over a yield, a stale one included, and over a dead player
+    func userPlay() {
+        let wasYielded = yielded
+        if wasYielded { yielded = false; log("music: user play clears the yield") }
+        let wasPaused = userPaused
+        userPaused = false
+        if !isLocal, player?.currentItem == nil {
+            // nothing is loaded: read the queue again
+            log("music: user play, nothing loaded, reading /queue")
+            signature = ""
+            Task { await refresh() }
+        } else if !isLocal, case .relay = info, wasPaused || wasYielded {
+            log("music: user play, reopening the relay at the live edge")
+            signature = ""
+            retryNeeded = true
+            Task {
+                await refresh()
+                if signature.isEmpty, !userPaused, !yielded { player?.play() }
+            }
+        } else {
+            player?.play()
+            resumeParkedRetry()
+            log("music: user play")
+        }
+        let c = MPNowPlayingInfoCenter.default()
+        var np = c.nowPlayingInfo ?? [:]
+        np[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
+        c.nowPlayingInfo = np
+        c.playbackState = .playing
+    }
+
+    // MARK: Watchdog and diagnostics
+
+    /// the current position of an item that is loaded
+    var watchPosition: Double? {
+        guard player?.currentItem != nil, let t = player?.currentTime().seconds, t.isFinite else { return nil }
+        return t
+    }
+
+    var watchStatus: PlaybackWatchdog.Status {
+        switch player?.timeControlStatus {
+        case .playing: return .playing
+        case .waitingToPlayAtSpecifiedRate: return .waiting
+        default: return .paused
+        }
+    }
+
+    /// something is loaded or the queue says there should be music
+    var expectsItem: Bool {
+        if player?.currentItem != nil { return true }
+        if isLocal { return !tracks.isEmpty }
+        switch info {
+        case .none, .some(.silence): return false
+        default: return true
+        }
+    }
+
+    var sourceIsSilence: Bool {
+        if isLocal { return tracks.isEmpty }
+        if case .silence? = info { return true }
+        return false
+    }
+
+    /// the relay retry is pending: the watchdog leaves it alone
+    var retryPending: Bool { retryTask != nil }
+
+    /// the phone file that plays and the second it is at, kept over a rebuild of the mode
+    func localPosition() -> (key: String, position: Double)? {
+        guard isLocal, let cur = localCurrent, let t = watchPosition, t > 1 else { return nil }
+        return (cur.key, t)
+    }
+    var forcedResume: (key: String, position: Double)?
+
+    func addDiag(to s: inout StateSnapshot) {
+        let p = player
+        s.add("item", p?.currentItem != nil ? 1 : 0)
+        s.add("tc", "\(watchStatus.rawValue)/\(p?.reasonForWaitingToPlay.map { $0.rawValue.replacingOccurrences(of: "AVPlayerWaitingFor", with: "") } ?? "-")")
+        s.add("mvol", String(format: "%.2f", volume))
+        s.add("src", isLocal ? "phone" : info.map { $0.label.split(separator: " ").first.map(String.init) ?? "?" } ?? "none")
+        s.add("retry", retryNeeded ? "need#\(retryAttempt)\(retryTask != nil ? "+timer" : "")" : "none")
+    }
+
+    /// re-open what plays: a server track with a fresh signed url at the same position, a phone file at the same position,
+    /// a relay at the live edge
+    func reopen(_ why: String) {
+        let pos = watchPosition
+        log("music: reopen (\(why)) at \(pos.map { String(Int($0)) } ?? "-") s")
+        if isLocal { playLocalCurrent(startAt: pos); return }
+        if case .relay = info {
+            signature = ""
+            retryNeeded = true
+            Task { await refresh() }
+            return
+        }
+        if !tracks.isEmpty {
+            let gen = generation
+            Task {
+                await refresh()
+                guard gen == generation else { return }
+                playCurrent(startAt: pos)
+            }
+            return
+        }
+        signature = ""
+        Task { await refresh() }
+    }
+
     func start() {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
@@ -401,13 +508,13 @@ final class MusicChannel {
         playCurrent()
     }
 
-    private func playCurrent() {
+    private func playCurrent(startAt: Double? = nil) {
         guard !tracks.isEmpty, pos < order.count else { return }
-        if isLocal { playLocalCurrent(); return }
+        if isLocal { playLocalCurrent(startAt: startAt); return }
         let t = tracks[order[pos]]
         guard let url = URL(string: t.url) else { log("music: track \(t.id) has a bad url"); advance(1); return }
-        log("music: track start \(pos + 1)/\(order.count) id=\(t.id) \(t.title)")
-        play(url: url, title: t.title, artist: t.artist, duration: t.durationSec)
+        log("music: track start \(pos + 1)/\(order.count) id=\(t.id.prefix(8)) \(t.title)\(startAt.map { " at \(Int($0)) s" } ?? "")")
+        play(url: url, title: t.title, artist: t.artist, duration: t.durationSec, startAt: startAt)
         onNote?("\(t.artist.map { "\($0) — " } ?? "")\(t.title)")
     }
 
@@ -420,7 +527,7 @@ final class MusicChannel {
         itemObservers = []
     }
 
-    private func play(url: URL, title: String, artist: String?, duration: Double?) {
+    private func play(url: URL, title: String, artist: String?, duration: Double?, startAt: Double? = nil) {
         teardown()
         let item = AVPlayerItem(url: url)
         statusObserver = item.publisher(for: \.status).sink { [weak self, weak item] status in
@@ -465,6 +572,7 @@ final class MusicChannel {
         }
         player?.volume = volume
         player?.replaceCurrentItem(with: item)
+        if let startAt, startAt > 1 { player?.seek(to: CMTime(seconds: startAt, preferredTimescale: 600), completionHandler: { _ in }) }
         if !yielded && !userPaused { player?.play() }
 
         var np: [String: Any] = [MPMediaItemPropertyTitle: title, MPNowPlayingInfoPropertyPlaybackRate: 1.0]
@@ -546,7 +654,7 @@ final class MusicChannel {
         resume.save(position: t, duration: cur.duration, for: cur.key)
     }
 
-    private func playLocalCurrent() {
+    private func playLocalCurrent(startAt: Double? = nil) {
         guard pos < order.count, let url = URL(string: tracks[order[pos]].url) else { return }
         saveProgress()
         localCurrent = nil
@@ -559,7 +667,9 @@ final class MusicChannel {
             let meta = await LocalMeta.load(url)
             guard token == localToken, isLocal else { return }
             let duration = meta.duration ?? 0
-            let start = resume.position(for: url.path, duration: duration)
+            var start = resume.position(for: url.path, duration: duration)
+            if let startAt { start = startAt }
+            if let f = forcedResume, f.key == url.path { start = f.position; forcedResume = nil }
             play(url: url, title: meta.title ?? fallback, artist: meta.artist, duration: meta.duration)
             localCurrent = (url.path, duration)
             if start > 0 {
@@ -651,6 +761,22 @@ final class VoiceChannel {
     /// identifies the running drain, so one that was cancelled cannot clear a newer one
     private var drainId = 0
     var held: Bool { !holds.isEmpty }
+    var holdKeys: [String] { holds.sorted() }
+    var fifoCount: Int { fifo.count }
+    var drainRunning: Bool { drainTask != nil }
+    /// the message that plays now and when it began
+    private(set) var currentClip: (id: String, since: Date)?
+    private(set) var lastPlayedAt: Date?
+    /// since when messages wait (nil: the queue is empty)
+    private(set) var waitingSince: Date?
+    private(set) var lastPollOk: Date?
+    private var startedAt = Date()
+    private var iterationAt = Date()
+    private var pollRunning = false
+    private var pollGen = 0
+    private var noPollLogged = false
+    private let deadlineSleep: (TimeInterval) async -> Void
+    private let playDeadline: (VoiceMessage) -> TimeInterval
     func hold(_ key: String, _ why: String) {
         guard holds.insert(key).inserted else { return }
         holdEpoch += 1
@@ -659,7 +785,10 @@ final class VoiceChannel {
     func release(_ key: String, _ why: String) {
         guard holds.remove(key) != nil else { return }
         log("voice: \(key) hold released (\(why))\(held ? ", still held" : "")")
-        if !held { kick() }
+        if !held {
+            if !fifo.isEmpty { waitingSince = Date() }
+            kick()
+        }
     }
     private var known = Set<String>()
     private var knownOrder: [String] = []
@@ -667,7 +796,11 @@ final class VoiceChannel {
     private var reportQueue: [(id: String, state: String)] = []
 
     init(deviceId: String, transport: @escaping () -> VoiceTransport?, playback: VoicePlayback, log: @escaping (String) -> Void,
-         wait: Int = 25, sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
+         wait: Int = 25, sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+         deadlineSleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+         playDeadline: @escaping (VoiceMessage) -> TimeInterval = VoiceChannel.defaultDeadline) {
+        self.deadlineSleep = deadlineSleep
+        self.playDeadline = playDeadline
         self.deviceId = deviceId
         self.transport = transport
         self.playback = playback
@@ -676,10 +809,53 @@ final class VoiceChannel {
         self.sleep = sleep
     }
 
+    /// last resort for one message in drain: download 30 s + the clip (or the text read aloud) + 15 s
+    nonisolated static func defaultDeadline(_ m: VoiceMessage) -> TimeInterval {
+        30 + (m.durationSec ?? Double(m.text.count) * 0.15 + 10) + 15
+    }
+
     func start() {
         guard pollTask == nil else { return }
         log("voice: two-channel mode ON device=\(deviceId.prefix(8))")
-        pollTask = Task { [weak self] in await self?.pollLoop() }
+        startedAt = Date()
+        launchPoll()
+    }
+
+    private func launchPoll() {
+        pollGen += 1
+        let g = pollGen
+        pollRunning = true
+        iterationAt = Date()
+        pollTask = Task { [weak self] in await self?.pollLoop(g) }
+    }
+
+    /// cancels the poll (a hanging request included) and starts a new one at once
+    func restartPoll(_ why: String) {
+        guard pollTask != nil else { return }
+        log("voice: restarting the poll (\(why))")
+        pollTask?.cancel()
+        launchPoll()
+    }
+
+    /// seconds since the last poll that completed (since the start when none did)
+    func pollAge(_ now: Date = Date()) -> TimeInterval { now.timeIntervalSince(lastPollOk ?? startedAt) }
+
+    /// back in the foreground: a poll that is old is dropped and made again at once
+    func pollNow(olderThan limit: TimeInterval, now: Date = Date()) {
+        let age = pollAge(now)
+        if age > limit { restartPoll("last poll ok \(Int(age)) s ago") }
+    }
+
+    /// once a second: a dead or stuck poll is restarted, a long silence is logged, a queue that waits without a hold is kicked
+    func supervise(now: Date = Date()) {
+        guard pollTask != nil else { return }
+        if !pollRunning { restartPoll("poll task ended") }
+        else if now.timeIntervalSince(iterationAt) > Double(wait) + 25 { restartPoll("poll stuck \(Int(now.timeIntervalSince(iterationAt))) s") }
+        let age = pollAge(now)
+        if age > 60 {
+            if !noPollLogged { noPollLogged = true; log("voice: no poll completed for \(Int(age)) s") }
+        } else { noPollLogged = false }
+        if !fifo.isEmpty, !held, drainTask == nil { log("voice: queue waits and no drain runs, kicking"); kick() }
     }
 
     /// the returned task ends when DELETE voice/device has finished (sign-out waits for it)
@@ -692,6 +868,8 @@ final class VoiceChannel {
         drainTask = nil
         drainId += 1
         fifo = []
+        waitingSince = nil
+        currentClip = nil
         playback.cancel()
         log("voice: two-channel mode OFF")
         guard let t = transport() else { return nil }
@@ -709,18 +887,21 @@ final class VoiceChannel {
 
     // MARK: Poll
 
-    private func pollLoop() async {
+    private func pollLoop(_ g: Int) async {
+        defer { if g == pollGen { pollRunning = false } }
         var backoff = VoiceBackoff()
         var last: Date?
-        while !Task.isCancelled {
+        while !Task.isCancelled, g == pollGen {
+            iterationAt = Date()
             guard let t = transport() else { log("voice: poll: not signed in"); await sleep(5); continue }
             let began = Date()
             let gap = last.map { String(format: "gap=%.1fs", began.timeIntervalSince($0)) } ?? "gap=-"
             last = began
             do {
                 let msgs = try await t.voiceNext(device: deviceId, wait: wait)
-                if Task.isCancelled { return }
+                if Task.isCancelled || g != pollGen { return }
                 backoff.reset()
+                lastPollOk = Date()
                 log("voice: poll ok n=\(msgs.count) \(gap)")
                 ingest(msgs)
                 // a server that answers an empty poll at once must not be hammered
@@ -748,6 +929,7 @@ final class VoiceChannel {
             known.insert(m.id)
             knownOrder.append(m.id)
             if knownOrder.count > 500 { known.remove(knownOrder.removeFirst()) }
+            if fifo.isEmpty { waitingSince = Date() }
             fifo.append(m)
             log("voice: queued \(m.id.prefix(8)) fifo=\(fifo.count)")
         }
@@ -768,12 +950,25 @@ final class VoiceChannel {
             let m = fifo.removeFirst()
             var startedSent = false
             let epoch = holdEpoch
-            let ok = await playback.play(m) { [weak self] in
-                guard let self, !startedSent else { return }
-                startedSent = true
-                self.report(m.id, "started")
+            currentClip = (m.id, Date())
+            let result = await withDeadline(playDeadline(m), sleep: deadlineSleep) { [playback] in
+                await playback.play(m) { [weak self] in
+                    guard let self, !startedSent else { return }
+                    startedSent = true
+                    self.report(m.id, "started")
+                }
             }
+            currentClip = nil
             if Task.isCancelled { break }
+            guard let ok = result else {
+                // the playback never came back (a lost delegate callback): cut it, report, go on with the queue
+                log("voice: \(m.id.prefix(8)) playback hung, cut after \(Int(playDeadline(m))) s")
+                playback.cancel()
+                report(m.id, "failed")
+                if fifo.isEmpty { waitingSince = nil }
+                continue
+            }
+            if ok { lastPlayedAt = Date() }
             if ok {
                 if !startedSent { report(m.id, "started") }
                 report(m.id, "played")
@@ -787,6 +982,7 @@ final class VoiceChannel {
         }
         // a drain cancelled by stop() must not clear a newer one; no await between the loop test and this line, so a kick cannot slip in
         if id == drainId { drainTask = nil }
+        if fifo.isEmpty { waitingSince = nil }
     }
 
     // MARK: Reports
@@ -830,6 +1026,10 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     /// the music is ducked here and the session set up
     var willSpeak: () -> Void = {}
     var didSpeak: () -> Void = {}
+    /// the session is activated again before a clip that stopped without a callback is retried
+    var reactivate: () -> Void = {}
+    /// the clip that plays now and where it is (diagnostics)
+    var clipPosition: Double? { audio?.currentTime }
     /// the «Голос» slider, 0...1
     var volume: Float = 1 { didSet { audio?.volume = volume } }
     /// -1 left ear only, 0 both, 1 right ear only
@@ -842,6 +1042,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     private var generation = 0
     /// the clip is being downloaded, no sound yet
     private(set) var loading = false
+    private var synthStarted = false
 
     init(transport: @escaping () -> VoiceTransport?, log: @escaping (String) -> Void) {
         self.transport = transport
@@ -857,7 +1058,11 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         defer { if gen == generation { loading = false } }
         if let path = m.audioUrl, let t = transport() {
             do {
-                let data = try await t.voiceAudio(path: path)
+                let fetched: Result<Data, Error>? = await withDeadline(30) {
+                    do { return .success(try await t.voiceAudio(path: path)) } catch { return .failure(error) }
+                }
+                guard let fetched else { throw ApiError.bad }
+                let data = try fetched.get()
                 let t0 = Date()
                 let boosted = await Task.detached { try? VoiceBoost.wav(from: data) }.value
                 if let boosted, let c = try? AVAudioPlayer(data: boosted) {
@@ -887,10 +1092,12 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
             clip.pan = pan
             audio = clip
             log("voice: playing server clip \(m.id.prefix(8)) \(String(format: "%.1f", clip.duration)) s")
+            let watch = Task { @MainActor [weak self] in await self?.watch(clip, gen: gen) }
             let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
                 finish = c
                 if clip.play() { once() } else { finish = nil; c.resume(returning: false) }
             }
+            watch.cancel()
             audio = nil
             if ok || sent { return ok }
             if Task.isCancelled || gen != generation { return false }
@@ -905,14 +1112,67 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         let channel = pan == 0 ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first?.channels?.first { $0.channelLabel == ear }
         synth.outputChannels = channel.map { [$0] }
         u.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first ?? "en-US")
-        onSpeechStart = once
+        synthStarted = false
+        onSpeechStart = { [weak self] in self?.synthStarted = true; once() }
+        // the synthesizer must start within 5 s and finish within a time by the text length
+        let synthWatch = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, !Task.isCancelled, self.finish != nil, !self.synthStarted else { return }
+            self.log("voice: speech did not start in 5 s, cut")
+            self.synth.stopSpeaking(at: .immediate)
+            self.resume(false)
+        }
+        let overall = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((10 + Double(m.text.count) * 0.15) * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.finish != nil else { return }
+            self.log("voice: speech took too long, cut")
+            self.synth.stopSpeaking(at: .immediate)
+            self.resume(false)
+        }
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             finish = c
             synth.speak(u)
         }
+        synthWatch.cancel()
+        overall.cancel()
         onSpeechStart = nil
         if ok { once() }
         return ok
+    }
+
+    /// The system can stop the player without a delegate callback (session deactivated, interruption, media reset): once a second
+    /// the clip is checked. Not playing or no progress for 3 s, or past its length + 5 s: it is restarted once from the start after
+    /// the session is activated again; the second time the message is reported failed. The queue goes on.
+    private func watch(_ clip: AVAudioPlayer, gen: Int) async {
+        var lastTime = clip.currentTime
+        var stuck = 0
+        var retried = false
+        var began = Date()
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, finish != nil, gen == generation, audio === clip else { return }
+            if !clip.isPlaying, clip.currentTime >= clip.duration - 0.15 {
+                log("voice: clip ended without a callback")
+                resume(true)
+                return
+            }
+            if clip.isPlaying && clip.currentTime > lastTime + 0.05 { lastTime = clip.currentTime; stuck = 0 } else { stuck += 1 }
+            let late = Date().timeIntervalSince(began) > clip.duration + 5
+            guard stuck >= 3 || late else { continue }
+            log("voice: clip hung (playing=\(clip.isPlaying) t=\(String(format: "%.1f", clip.currentTime))/\(String(format: "%.1f", clip.duration)) late=\(late))")
+            clip.stop()
+            if retried { resume(false); return }
+            retried = true
+            reactivate()
+            clip.currentTime = 0
+            if clip.play() {
+                log("voice: clip restarted from the start")
+                lastTime = 0; stuck = 0; began = Date()
+            } else {
+                resume(false)
+                return
+            }
+        }
     }
 
     func cancel() {
