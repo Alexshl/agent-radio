@@ -8,7 +8,9 @@ import type { ProviderId } from './voices'
 export const DROPS_LATIN: { provider: ProviderId; engine?: string; langs: string[] }[] = [
   { provider: 'piper', langs: ['ru', 'uk'] },
   { provider: 'local', engine: 'silero', langs: ['ru', 'uk'] },
+  { provider: 'local', engine: 'silero-uk', langs: ['uk'] },
   { provider: 'remote', engine: 'silero', langs: ['ru', 'uk'] },
+  { provider: 'remote', engine: 'silero-uk', langs: ['uk'] },
 ]
 
 // the Cyrillic language to write in for a voice, or null when the voice reads Latin itself. `voiceLang` is the language of the voice.

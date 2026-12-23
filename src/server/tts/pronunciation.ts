@@ -2,7 +2,7 @@
 //
 // Canonical syntax (what users and the dictionary store): `+` BEFORE the stressed vowel, e.g. `закомм+итил` (Silero's native syntax).
 // Per engine at synthesis time:
-//   silero (ru), f5 (ru, RUAccent)  -> kept as is: `+` before the vowel
+//   silero (ru), silero-uk, f5 (ru) -> kept as is: `+` before the vowel
 //   styletts2 (uk)                  -> vowel + U+0301 (combining acute AFTER the vowel; the sidecar maps `+` to the same symbol in place,
 //                                      so a `+` before the vowel would stress the wrong thing there)
 //   piper, azure, openai, gemini    -> marks removed (plain text)
@@ -36,7 +36,7 @@ export function renderStress(text: string, target: StressTarget): string {
 export function stressTarget(provider: string, voice: string | null): StressTarget {
   if (provider !== 'local' && provider !== 'remote') return 'plain'
   const engine = (voice ?? '').split('/')[0]
-  if (engine === 'silero' || engine === 'f5') return 'plus-before'
+  if (engine === 'silero' || engine === 'silero-uk' || engine === 'f5') return 'plus-before'
   if (engine === 'styletts2') return 'acute-after'
   return 'plain'
 }

@@ -387,4 +387,30 @@ describe('Latin words for voices that drop them', () => {
     expect(text).not.toMatch(/[A-Za-z]/)
     expect(text).toMatch(/^ОКАРИНА ДРИМ ОПЕРА — Зе /)
   })
+
+  it('silero uk (local sidecar) is offered as its own engine and gets Ukrainian Cyrillic only', async () => {
+    const { registry, svc } = service()
+    const info = {
+      id: 'silero-uk',
+      label: 'Silero v4 Ukrainian',
+      lang: 'uk',
+      license: 'x',
+      status: 'ready',
+      error: '',
+      nativeRate: false,
+      voices: [{ id: 'mykyta', label: 'Mykyta', lang: 'uk' }],
+    }
+    vi.spyOn(registry.local, 'engines').mockResolvedValue([info] as never)
+    await registry.refreshLocal()
+    const offered = () => registry.availableVoices().map((v) => v.key)
+    expect(offered()).not.toContain('local:silero-uk/mykyta')
+    registry.setVoiceEnabled('local:silero-uk', true)
+    expect(offered()).toContain('local:silero-uk/mykyta')
+    const local = vi.spyOn(registry.local, 'synthesize').mockResolvedValue('/l.wav')
+    await svc.synthesize({ text: 'Тести пройшли, deploy готовий', voice: 'local:silero-uk/mykyta', lang: 'uk' }, 'out')
+    const req = local.mock.calls[0]?.[0]
+    expect(req?.voice).toBe('silero-uk/mykyta')
+    expect(req?.text).not.toMatch(/[A-Za-z]/)
+    expect(req?.text).toMatch(/^Тести пройшли, /)
+  })
 })

@@ -136,7 +136,7 @@ curl -H "Authorization: Bearer $KEY" -F file=@mix.mp3 -F title="Микс 3" -F i
 
 `tts-local`: Python 3.11 на CPU (відеокарта AMD gfx803 не підтримується ROCm / PyTorch), внутрішній HTTP API (`GET /voices`, `POST /synthesize`).
 Вмикається так: `COMPOSE_PROFILES=local-tts` у `.env` і `docker compose up -d --build tts-local`. Перший запуск завантажує кілька ГБ моделей у том `ttsmodels`.
-Рушії: `styletts2` (українська, MIT), `silero` (російська, **CC BY-NC-SA 4.0, лише некомерційне використання**), `f5` (російська, експериментальний, `TTS_LOCAL_F5=1`,
+Рушії: `styletts2` (українська, MIT), `silero` (російська, **CC BY-NC-SA 4.0, лише некомерційне використання**), `silero-uk` (українська, голос mykyta, та сама ліцензія), `f5` (російська, експериментальний, `TTS_LOCAL_F5=1`,
 на CPU дуже повільний). Увімкнення для користувачів: Адмінка > Голос і TTS > «Локальні нейроголоси». Якщо синтез триває довше за 15 с, `POST /api/say` відповідає
 `202 queued`, і повідомлення вийде в ефір, коли буде готове (якщо слухачі ще є). Подробиці та результати вимірювань: README.md.
 

@@ -78,6 +78,8 @@ describe('per-engine stress syntax', () => {
 
   it('picks the target by provider and voice', () => {
     expect(stressTarget('local', 'silero/kseniya')).toBe('plus-before')
+    expect(stressTarget('local', 'silero-uk/mykyta')).toBe('plus-before')
+    expect(stressTarget('remote', 'silero-uk/mykyta')).toBe('plus-before')
     expect(stressTarget('local', 'f5/ref')).toBe('plus-before')
     expect(stressTarget('local', 'styletts2/Денис Денисенко')).toBe('acute-after')
     for (const p of ['piper', 'azure', 'openai', 'gemini']) expect(stressTarget(p, 'x')).toBe('plain')

@@ -133,23 +133,23 @@ class StyleTts2Uk(Engine):
         return np.concatenate(chunks[:-1]), 24000, True
 
 
-# ---------------------------------------------------------------- Silero v5 Russian (CC BY-NC-SA 4.0)
-class SileroRu(Engine):
-    id = "silero"
-    label = "Silero v5 Russian"
-    lang = "ru"
+# ---------------------------------------------------------------- Silero (CC BY-NC-SA 4.0)
+class Silero(Engine):
     license = "CC BY-NC-SA 4.0 (snakers4/silero-models): non-commercial use only"
-    URL = "https://models.silero.ai/models/tts/ru/v5_ru.pt"
-    SPEAKERS = ["aidar", "baya", "kseniya", "xenia", "eugene"]
+    URL = ""
+    SPEAKERS: list[str] = []
+    DEFAULT = ""
+    # what this model's apply_tts takes for automatic stress
+    ACCENT: dict[str, bool] = {}
 
     def voices(self) -> list[dict]:
-        return [{"id": s, "label": s.capitalize(), "lang": "ru"} for s in self.SPEAKERS]
+        return [{"id": s, "label": s.capitalize(), "lang": self.lang} for s in self.SPEAKERS]
 
     def _load(self) -> None:
         import torch
 
         torch.set_num_threads(int(os.environ.get("TTS_LOCAL_THREADS", "6")))
-        path = MODELS / "silero" / "v5_ru.pt"
+        path = MODELS / "silero" / self.URL.rsplit("/", 1)[-1]
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             torch.hub.download_url_to_file(self.URL, str(path) + ".part", progress=False)
@@ -160,17 +160,35 @@ class SileroRu(Engine):
     def synthesize(self, voice: str, text: str, rate: float):
         import torch
 
-        speaker = voice if voice in self.SPEAKERS else "xenia"
+        speaker = voice if voice in self.SPEAKERS else self.DEFAULT
         chunks = []
         with torch.inference_mode():
             for part in split_sentences(text, 600):
-                audio = self._model.apply_tts(
-                    text=part, speaker=speaker, sample_rate=48000, put_accent=True, put_yo=True, put_stress_homo=True, put_yo_homo=True
-                )
+                audio = self._model.apply_tts(text=part, speaker=speaker, sample_rate=48000, **self.ACCENT)
                 chunks += [audio.cpu().numpy().astype(np.float32), _pause(48000)]
         if not chunks:
             raise ValueError("nothing to say")
         return np.concatenate(chunks[:-1]), 48000, False
+
+
+class SileroRu(Silero):
+    id = "silero"
+    label = "Silero v5 Russian"
+    lang = "ru"
+    URL = "https://models.silero.ai/models/tts/ru/v5_ru.pt"
+    SPEAKERS = ["aidar", "baya", "kseniya", "xenia", "eugene"]
+    DEFAULT = "xenia"
+    ACCENT = {"put_accent": True, "put_yo": True, "put_stress_homo": True, "put_yo_homo": True}
+
+
+class SileroUk(Silero):
+    id = "silero-uk"
+    label = "Silero v4 Ukrainian"
+    lang = "uk"
+    URL = "https://models.silero.ai/models/tts/ua/v4_ua.pt"
+    SPEAKERS = ["mykyta"]
+    DEFAULT = "mykyta"
+    ACCENT = {"put_accent": True}
 
 
 # ---------------------------------------------------------------- F5-TTS Russian (ESpeech, Apache-2.0), experimental
@@ -221,5 +239,5 @@ def build_engines() -> dict[str, Engine]:
     enabled = {e.strip() for e in os.environ.get("TTS_LOCAL_ENGINES", "styletts2").split(",") if e.strip()}
     if os.environ.get("TTS_LOCAL_F5") == "1":
         enabled.add("f5")
-    all_engines: list[Engine] = [StyleTts2Uk(), SileroRu(), F5Ru()]
+    all_engines: list[Engine] = [StyleTts2Uk(), SileroRu(), SileroUk(), F5Ru()]
     return {e.id: e for e in all_engines if e.id in enabled}
