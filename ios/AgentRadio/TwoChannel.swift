@@ -856,7 +856,15 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         if let path = m.audioUrl, let t = transport() {
             do {
                 let data = try await t.voiceAudio(path: path)
-                clip = try AVAudioPlayer(data: data)
+                let t0 = Date()
+                let boosted = await Task.detached { try? VoiceBoost.wav(from: data) }.value
+                if let boosted, let c = try? AVAudioPlayer(data: boosted) {
+                    log("voice: clip \(m.id.prefix(8)) boosted +\(Int(VoiceBoost.gainDb)) dB in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                    clip = c
+                } else {
+                    log("voice: clip \(m.id.prefix(8)) boost failed, playing the original")
+                    clip = try AVAudioPlayer(data: data)
+                }
             } catch { log("voice: clip \(m.id.prefix(8)) unavailable \(error)") }
         } else {
             log("voice: clip \(m.id.prefix(8)) has no audioUrl")
