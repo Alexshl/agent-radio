@@ -1,8 +1,8 @@
 import AVFoundation
 
-/// Loudness boost for server voice clips (normalised to about -16 LUFS): fixed gain, then a look-ahead peak limiter
+/// Loudness boost for server voice clips (normalised to about -16 LUFS): speech EQ, fixed gain, then a look-ahead peak limiter
 enum VoiceBoost {
-    static let gainDb: Float = 7
+    static let gainDb: Float = 12
     /// -1 dBFS
     static let ceiling: Float = 0.891
     static let lookAheadSeconds = 0.005
@@ -32,7 +32,7 @@ enum VoiceBoost {
             guard let data = buf.floatChannelData else { throw Failure(reason: "not float PCM") }
             for c in 0..<nch { channels[c].append(contentsOf: UnsafeBufferPointer(start: data[c], count: n)) }
         }
-        let out = process(channels, sampleRate: format.sampleRate)
+        let out = process(channels.map { speechEQ($0, sampleRate: format.sampleRate) }, sampleRate: format.sampleRate)
         return encodeWav(out, sampleRate: Int(format.sampleRate.rounded()))
     }
 
@@ -46,6 +46,31 @@ enum VoiceBoost {
         if has("ftyp", at: 4) { return "m4a" }
         if has("FORM") { return "aiff" }
         return "mp3"
+    }
+
+    /// Clearer in a noisy car: the rumble below 120 Hz only eats headroom, +4 dB around 3 kHz carries the consonants.
+    static func speechEQ(_ x: [Float], sampleRate: Double) -> [Float] {
+        guard sampleRate > 8000 else { return x }
+        var y = x
+        let hp = 2 * Double.pi * 120 / sampleRate, ha = sin(hp) / (2 * 0.7071)
+        biquad(&y, b: ((1 + cos(hp)) / 2, -(1 + cos(hp)), (1 + cos(hp)) / 2), a: (1 + ha, -2 * cos(hp), 1 - ha))
+        let pk = 2 * Double.pi * 3000 / sampleRate, pa = sin(pk) / (2 * 0.8), g = pow(10, 4.0 / 40)
+        biquad(&y, b: (1 + pa * g, -2 * cos(pk), 1 - pa * g), a: (1 + pa / g, -2 * cos(pk), 1 - pa / g))
+        return y
+    }
+
+    /// in place, transposed direct form II
+    private static func biquad(_ x: inout [Float], b: (Double, Double, Double), a: (Double, Double, Double)) {
+        let b0 = b.0 / a.0, b1 = b.1 / a.0, b2 = b.2 / a.0, a1 = a.1 / a.0, a2 = a.2 / a.0
+        var z1 = 0.0, z2 = 0.0
+        x.withUnsafeMutableBufferPointer { p in
+            for i in 0..<p.count {
+                let v = Double(p[i]), o = b0 * v + z1
+                z1 = b1 * v - a1 * o + z2
+                z2 = b2 * v - a2 * o
+                p[i] = Float(o)
+            }
+        }
     }
 
     /// +gainDb, then the limiter. Gain per frame is shared by all channels; the output never exceeds `ceiling`.

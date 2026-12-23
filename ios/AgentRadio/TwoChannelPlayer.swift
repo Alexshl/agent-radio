@@ -37,7 +37,7 @@ final class TwoChannelPlayer: ObservableObject {
         }
     }
 
-    private static let duckVolume: Float = 0.25
+    private static let duckVolume: Float = 0.12
     var cancellablesForApp = Set<AnyCancellable>()
 
     // MARK: Switch and levels of this device

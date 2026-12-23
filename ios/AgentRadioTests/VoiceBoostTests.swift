@@ -35,7 +35,7 @@ final class VoiceBoostTests: XCTestCase {
     func testQuietSineGetsSevenDb() {
         let x = sine(44100, amp: 0.05)
         let y = VoiceBoost.process([x], sampleRate: sr)[0]
-        XCTAssertEqual(db(rms(y)) - db(rms(x)), 7, accuracy: 0.1)
+        XCTAssertEqual(db(rms(y)) - db(rms(x)), Double(VoiceBoost.gainDb), accuracy: 0.1)
     }
 
     func testSpeechLikeStaysUnderCeilingAndGetsLouder() {
@@ -74,4 +74,16 @@ final class VoiceBoostTests: XCTestCase {
     }
 }
 
-private extension Double { var toInt: Int { Int(self) } }
+private extension Double { var toInt: Int { Int(self) } 
+    func testSpeechEQCutsRumbleAndLiftsPresence() {
+        func change(_ hz: Double) -> Double {
+            let x = (0..<44100).map { Float(0.1 * sin(2 * .pi * hz * Double($0) / 44100)) }
+            let y = VoiceBoost.speechEQ(x, sampleRate: 44100)
+            func power(_ v: [Float]) -> Double { v.dropFirst(4410).reduce(0) { $0 + Double($1 * $1) } }
+            return 10 * log10(power(y) / power(x))
+        }
+        XCTAssertLessThan(change(50), -12)
+        XCTAssertEqual(change(500), 0, accuracy: 0.6)
+        XCTAssertEqual(change(3000), 4, accuracy: 0.2)
+    }
+}
