@@ -1,0 +1,231 @@
+import XCTest
+@testable import AgentRadio
+
+// MARK: - Remote command gate
+
+final class RemoteCommandGateTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    func testMicTakenIgnoresPauseAndToggleOnly() {
+        let g = RemoteCommandGate()
+        XCTAssertNotNil(g.ignoreReason(command: "pause", heldFor: 20, hfpNow: true, now: t0))
+        XCTAssertNotNil(g.ignoreReason(command: "togglePlayPause", heldFor: 20, hfpNow: true, now: t0))
+        for c in ["play", "nextTrack", "previousTrack"] {
+            XCTAssertNil(g.ignoreReason(command: c, heldFor: 20, hfpNow: true, now: t0), c)
+        }
+    }
+
+    func testWindowAfterTheAudioCameBack() {
+        var g = RemoteCommandGate()
+        g.audioReturned(at: t0)
+        XCTAssertNotNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0))
+        XCTAssertNotNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(1.9)))
+        XCTAssertNotNil(g.ignoreReason(command: "togglePlayPause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(2.99)))
+        XCTAssertNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(3)), "edge: 3 s is a real press")
+        XCTAssertNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(10)))
+        XCTAssertNil(g.ignoreReason(command: "play", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(0.5)), "play is never ignored")
+        XCTAssertNil(g.ignoreReason(command: "nextTrack", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(0.5)))
+    }
+
+    func testWindowAfterAnHfpRouteChange() {
+        var g = RemoteCommandGate()
+        g.hfpRouteChanged(at: t0)
+        let r = g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(1.4))
+        XCTAssertNotNil(r)
+        XCTAssertEqual(r?.age ?? 0, 1.4, accuracy: 0.001)
+        XCTAssertNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(3.01)))
+        XCTAssertNil(g.ignoreReason(command: "previousTrack", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(1)))
+    }
+
+    func testAStuckHoldLetsThePressThrough() {
+        let g = RemoteCommandGate()
+        XCTAssertNotNil(g.ignoreReason(command: "pause", heldFor: 1.4, hfpNow: false, now: t0), "the mic route may come a moment later")
+        XCTAssertNil(g.ignoreReason(command: "pause", heldFor: 3870, hfpNow: false, now: t0), "no headset mic: the user frees a stuck radio")
+        XCTAssertTrue(InterruptionRecovery.isRouteLoss(reason: 4))
+        XCTAssertFalse(InterruptionRecovery.isRouteLoss(reason: 0))
+        XCTAssertFalse(InterruptionRecovery.isRouteLoss(reason: nil))
+    }
+
+    func testRealPressOutsideEveryWindow() {
+        var g = RemoteCommandGate()
+        XCTAssertNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0), "nothing happened before")
+        g.audioReturned(at: t0)
+        g.hfpRouteChanged(at: t0.addingTimeInterval(5))
+        XCTAssertNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(9)))
+        XCTAssertNotNil(g.ignoreReason(command: "pause", heldFor: nil, hfpNow: false, now: t0.addingTimeInterval(6)), "the later window counts")
+    }
+}
+
+// MARK: - takenOver decoding
+
+final class TakenOverDecodingTests: XCTestCase {
+    func testDecodesWithAndWithoutTakenOver() throws {
+        let old = try JSONDecoder().decode(VoiceNextResponse.self, from: Data(#"{"messages":[]}"#.utf8))
+        XCTAssertNil(old.takenOver)
+        XCTAssertTrue(old.messages.isEmpty)
+        let on = try JSONDecoder().decode(VoiceNextResponse.self, from: Data(#"{"messages":[],"takenOver":true}"#.utf8))
+        XCTAssertEqual(on.takenOver, true)
+        let off = try JSONDecoder().decode(VoiceNextResponse.self, from: Data(#"{"messages":[{"id":"a","text":"x"}],"takenOver":false}"#.utf8))
+        XCTAssertEqual(off.takenOver, false)
+        XCTAssertEqual(off.messages.count, 1)
+    }
+}
+
+final class PollQueryTests: XCTestCase {
+    func testPollCarriesClaimOne() {
+        let q = Api.voiceNextQuery(device: "d", wait: 25)
+        XCTAssertEqual(q.map { "\($0.name)=\($0.value ?? "")" }, ["device=d", "wait=25", "claim=1"])
+        var c = URLComponents(string: "https://example.invalid/api/app/voice/next")!
+        c.queryItems = q
+        XCTAssertTrue(c.url!.absoluteString.contains("claim=1"))
+    }
+}
+
+// MARK: - claim and takenOver in the voice channel
+
+@MainActor
+final class ClaimTests: XCTestCase {
+    private enum Claim { case ok, notFound, fail, never }
+
+    private final class Transport: VoiceTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [String] = []
+        /// claim and poll run on different threads
+        var calls: [String] { lock.lock(); defer { lock.unlock() }; return _calls }
+        private func record(_ c: String) { lock.lock(); _calls.append(c); lock.unlock() }
+        private func nextClaim() -> Claim {
+            lock.lock(); defer { lock.unlock() }
+            return claims.count > 1 ? claims.removeFirst() : (claims.first ?? .ok)
+        }
+        var claims: [Claim] = [.ok]
+        var takenOverAnswers = false
+        var reports: [String] = []
+        func queue() async throws -> QueueInfo { .silence }
+        func voiceNext(device: String, wait: Int) async throws -> VoiceNextResponse {
+            record("next")
+            try? await Task.sleep(nanoseconds: 5_000_000)
+            return VoiceNextResponse(messages: [], takenOver: takenOverAnswers ? true : nil)
+        }
+        func voiceClaim(device: String) async throws {
+            record("claim")
+            switch nextClaim() {
+            case .ok: return
+            case .notFound: throw ApiError.http(404)
+            case .fail: throw URLError(.notConnectedToInternet)
+            case .never: try await Task.sleep(nanoseconds: 60_000_000_000)
+            }
+        }
+        func voiceState(id: String, device: String, state: String) async throws { reports.append("\(id) \(state)") }
+        func voiceDeviceGone(device: String) async throws {}
+        func voiceAudio(path: String) async throws -> Data { Data() }
+    }
+
+    private final class Playback: VoicePlayback {
+        func play(_ m: VoiceMessage, started: @escaping @MainActor () -> Void) async -> Bool { true }
+        func cancel() {}
+    }
+
+    private func channel(_ t: Transport, deadline: @escaping (TimeInterval) async -> Void = { _ in try? await Task.sleep(nanoseconds: 3_000_000_000) }) -> VoiceChannel {
+        VoiceChannel(deviceId: "dev", transport: { t }, playback: Playback(), log: { _ in },
+                     sleep: { _ in try? await Task.sleep(nanoseconds: 10_000_000) }, deadlineSleep: deadline)
+    }
+
+    private func waitFor(_ limit: Double = 3, _ cond: () -> Bool) async {
+        let end = Date().addingTimeInterval(limit)
+        while !cond(), Date() < end { try? await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    func testClaimOkPrecedesThePollAndTakenOverStopsOnce() async {
+        let t = Transport()
+        t.takenOverAnswers = true
+        let v = channel(t)
+        var stops = 0
+        v.onTakenOver = { stops += 1 }
+        v.start(claim: true)
+        await waitFor { stops > 0 }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(stops, 1, "stops once")
+        XCTAssertEqual(t.calls.first, "claim", "the claim goes before the first poll")
+        XCTAssertEqual(t.calls.filter { $0 == "next" }.count, 1, "the poll ends after takenOver")
+        XCTAssertEqual(v.claimState, .settled)
+        XCTAssertEqual(t.calls.filter { $0 == "claim" }.count, 1, "no second claim")
+        XCTAssertTrue(t.reports.isEmpty)
+        v.stop()
+    }
+
+    func testClaim404WorksAsBeforeAndTakenOverStops() async {
+        let t = Transport()
+        t.claims = [.notFound]
+        t.takenOverAnswers = true
+        let v = channel(t)
+        var stops = 0
+        v.onTakenOver = { stops += 1 }
+        v.start(claim: true)
+        await waitFor { stops > 0 }
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(v.claimState, .settled)
+        XCTAssertEqual(t.calls.filter { $0 == "claim" }.count, 1, "404 is not retried")
+        v.stop()
+    }
+
+    func testNetworkFailureRetriesWhilePollGoesOnAndTakenOverWaitsForTheClaim() async {
+        let t = Transport()
+        t.claims = [.fail, .fail, .fail, .ok]
+        t.takenOverAnswers = true
+        let v = channel(t, deadline: { _ in })   // the 3 s wait for the claim is over at once
+        var stops = 0
+        v.onTakenOver = { stops += 1 }
+        v.start(claim: true)
+        await waitFor { t.calls.contains("next") }
+        XCTAssertTrue(t.calls.contains("next"), "the poll is not blocked by the claim")
+        XCTAssertEqual(stops, 0, "claim not confirmed: takenOver is ignored")
+        XCTAssertEqual(v.claimState, .pending)
+        await waitFor { stops > 0 }
+        XCTAssertEqual(stops, 1, "after the claim is confirmed takenOver stops it")
+        XCTAssertEqual(v.claimState, .settled)
+        XCTAssertGreaterThanOrEqual(t.calls.filter { $0 == "claim" }.count, 4)
+        v.stop()
+    }
+
+    func testPendingClaimNeverStops() async {
+        let t = Transport()
+        t.claims = [.never]
+        t.takenOverAnswers = true
+        let v = channel(t, deadline: { _ in })
+        var stops = 0
+        v.onTakenOver = { stops += 1 }
+        v.start(claim: true)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(stops, 0)
+        XCTAssertEqual(v.claimState, .pending)
+        XCTAssertGreaterThan(t.calls.filter { $0 == "next" }.count, 1, "keeps polling with a pause")
+        v.stop()
+        XCTAssertEqual(v.claimState, .settled)
+    }
+
+    func testRebuildDoesNotClaimAndTakenOverStops() async {
+        let t = Transport()
+        t.takenOverAnswers = true
+        let v = channel(t)
+        var stops = 0
+        v.onTakenOver = { stops += 1 }
+        v.start()   // a rebuild or a resume: claim is off
+        await waitFor { stops > 0 }
+        XCTAssertEqual(stops, 1)
+        XCTAssertFalse(t.calls.contains("claim"))
+        XCTAssertEqual(v.claimState, .settled)
+        v.stop()
+    }
+
+    func testNormalPollWithoutTakenOverKeepsGoing() async {
+        let t = Transport()
+        let v = channel(t)
+        var stops = 0
+        v.onTakenOver = { stops += 1 }
+        v.start(claim: true)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(stops, 0)
+        XCTAssertGreaterThan(t.calls.filter { $0 == "next" }.count, 2)
+        v.stop()
+    }
+}

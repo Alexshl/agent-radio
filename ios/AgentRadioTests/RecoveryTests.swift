@@ -110,7 +110,13 @@ final class StaleInterruptionTests: XCTestCase {
     }
 
     func testActivationRetryDelays() {
-        XCTAssertEqual((0..<8).map { ActivationRetry.delay(attempt: $0) }, [0.5, 1, 2, 4, 8, 30, 30, 30])
+        XCTAssertEqual((0..<24).map { ActivationRetry.delay(attempt: $0) }, [0.3, 0.5] + Array(repeating: 0.7, count: 16) + [2, 4, 8, 30, 30, 30])
+        let toTwelve = (0..<18).reduce(0.0) { $0 + ActivationRetry.delay(attempt: $1) }
+        XCTAssertEqual(toTwelve, 12, accuracy: 0.001, "the fast phase lasts about 12 s")
+        XCTAssertTrue(ActivationRetry.logsFailure(retry: 5))
+        XCTAssertTrue(ActivationRetry.logsFailure(retry: 10))
+        XCTAssertFalse(ActivationRetry.logsFailure(retry: 1))
+        XCTAssertFalse(ActivationRetry.logsFailure(retry: 4))
     }
 
     // MARK: the trace of the owner's iPad
@@ -126,7 +132,8 @@ final class StaleInterruptionTests: XCTestCase {
     private final class Transport: VoiceTransport, @unchecked Sendable {
         var queueCalls = 0
         func queue() async throws -> QueueInfo { queueCalls += 1; return .relay(url: "https://example.invalid/live") }
-        func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] { [] }
+        func voiceNext(device: String, wait: Int) async throws -> VoiceNextResponse { VoiceNextResponse(messages: []) }
+    func voiceClaim(device: String) async throws {}
         func voiceState(id: String, device: String, state: String) async throws {}
         func voiceDeviceGone(device: String) async throws {}
         func voiceAudio(path: String) async throws -> Data { Data() }
@@ -293,7 +300,8 @@ final class VoiceHangTests: XCTestCase {
 final class UserPlayTests: XCTestCase {
     private final class Transport: VoiceTransport, @unchecked Sendable {
         func queue() async throws -> QueueInfo { .silence }
-        func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] { [] }
+        func voiceNext(device: String, wait: Int) async throws -> VoiceNextResponse { VoiceNextResponse(messages: []) }
+    func voiceClaim(device: String) async throws {}
         func voiceState(id: String, device: String, state: String) async throws {}
         func voiceDeviceGone(device: String) async throws {}
         func voiceAudio(path: String) async throws -> Data { Data() }

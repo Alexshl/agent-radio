@@ -58,12 +58,23 @@ struct VoiceMessage: Decodable, Equatable {
     let audioUrl: String?
 }
 
-struct VoiceNextResponse: Decodable { let messages: [VoiceMessage] }
+struct VoiceNextResponse: Decodable {
+    let messages: [VoiceMessage]
+    /// true: another device claimed the two-channel mode; absent on an older server
+    let takenOver: Bool?
+
+    init(messages: [VoiceMessage], takenOver: Bool? = nil) {
+        self.messages = messages
+        self.takenOver = takenOver
+    }
+}
 
 /// the calls the two channels make; Api is the real one, tests inject a mock
 protocol VoiceTransport {
     func queue() async throws -> QueueInfo
-    func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage]
+    func voiceNext(device: String, wait: Int) async throws -> VoiceNextResponse
+    /// POST voice/claim: this device is the one that plays now (404 on a server without it: ApiError.http(404))
+    func voiceClaim(device: String) async throws
     func voiceState(id: String, device: String, state: String) async throws
     func voiceDeviceGone(device: String) async throws
     func voiceAudio(path: String) async throws -> Data
@@ -292,6 +303,19 @@ final class MusicChannel {
         s.add("mvol", String(format: "%.2f", volume))
         s.add("src", isLocal ? "phone" : info.map { $0.label.split(separator: " ").first.map(String.init) ?? "?" } ?? "none")
         s.add("retry", retryNeeded ? "need#\(retryAttempt)\(retryTask != nil ? "+timer" : "")" : "none")
+        // for the gurgling sound: how much is buffered ahead, stalls and bitrates of the item (volatile, they move all the time)
+        if let item = p?.currentItem {
+            let now = item.currentTime().seconds
+            let ahead = item.loadedTimeRanges.map { $0.timeRangeValue }
+                .filter { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }
+                .map { $0.end.seconds - now }.max() ?? 0
+            s.add("ahead", String(format: "%.1fs", ahead.isFinite ? max(0, ahead) : 0), volatile: true)
+            if let e = item.accessLog()?.events.last {
+                s.add("stalls", e.numberOfStalls, volatile: true)
+                s.add("obr", Int(e.observedBitrate.isFinite ? e.observedBitrate : 0), volatile: true)
+                s.add("ibr", Int(e.indicatedBitrate.isFinite ? e.indicatedBitrate : 0), volatile: true)
+            }
+        }
     }
 
     /// re-open what plays: a server track with a fresh signed url at the same position, a phone file at the same position,
@@ -549,6 +573,12 @@ final class MusicChannel {
                     self.itemFailed(item)
                 }
             },
+            // code and domain only: the comment of an entry can hold the url
+            NotificationCenter.default.addObserver(forName: .AVPlayerItemNewErrorLogEntry, object: item, queue: .main) { [weak self, weak item] _ in
+                let e = item?.errorLog()?.events.last
+                let line = e.map { "music: item error log entry code=\($0.errorStatusCode) domain=\($0.errorDomain)" }
+                Task { @MainActor in if let line { self?.log(line) } }
+            },
             NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self, weak item] _ in
                 Task { @MainActor in
                     guard let self, let item else { return }
@@ -775,6 +805,17 @@ final class VoiceChannel {
     private var pollRunning = false
     private var pollGen = 0
     private var noPollLogged = false
+    /// POST voice/claim: pending until the server answered (200 or 404); a takenOver answer is believed only after that
+    enum ClaimState: Equatable { case settled, pending }
+    private(set) var claimState = ClaimState.settled
+    private var claimFirst: Task<Bool, Never>?
+    private var claimTask: Task<Void, Never>?
+    private(set) var claimAttempts = 0
+    private(set) var tookOver = false
+    /// another device took the mode over: the owner stops everything (called once)
+    var onTakenOver: (() -> Void)?
+    static let claimWait: TimeInterval = 3
+    static let claimRetrySteps: [TimeInterval] = [1, 2, 5, 10, 30]
     private let deadlineSleep: (TimeInterval) async -> Void
     private let playDeadline: (VoiceMessage) -> TimeInterval
     func hold(_ key: String, _ why: String) {
@@ -814,11 +855,54 @@ final class VoiceChannel {
         30 + (m.durationSec ?? Double(m.text.count) * 0.15 + 10) + 15
     }
 
-    func start() {
+    /// `claim`: a person started the mode, so this device tells the server it is the one that plays now
+    func start(claim: Bool = false) {
         guard pollTask == nil else { return }
-        log("voice: two-channel mode ON device=\(deviceId.prefix(8))")
+        log("voice: two-channel mode ON device=\(deviceId.prefix(8)) claim=\(claim)")
         startedAt = Date()
+        tookOver = false
+        if claim { startClaim() }
         launchPoll()
+    }
+
+    private func startClaim() {
+        claimState = .pending
+        claimAttempts = 0
+        let first = Task { [weak self] in await self?.claimAttempt() ?? true }
+        claimFirst = first
+        claimTask = Task { [weak self] in
+            var resolved = await first.value
+            var failures = 0
+            while !resolved, !Task.isCancelled {
+                guard let self else { return }
+                await self.sleep(Self.claimRetrySteps[min(failures, Self.claimRetrySteps.count - 1)])
+                failures += 1
+                guard !Task.isCancelled else { return }
+                resolved = await self.claimAttempt()
+            }
+        }
+    }
+
+    /// true when the server answered (200 or 404) and nothing more is to be done
+    private func claimAttempt() async -> Bool {
+        guard let t = transport() else { log("voice: claim: not signed in"); return false }
+        claimAttempts += 1
+        do {
+            try await t.voiceClaim(device: deviceId)
+            if Task.isCancelled { return true }
+            claimState = .settled
+            log("voice: claim ok")
+            return true
+        } catch ApiError.http(404) {
+            if Task.isCancelled { return true }
+            claimState = .settled
+            log("voice: claim: server has no claim (404), playing as before")
+            return true
+        } catch {
+            if Task.isCancelled { return true }
+            log("voice: claim FAILED \(error), retrying")
+            return false
+        }
     }
 
     private func launchPoll() {
@@ -864,6 +948,10 @@ final class VoiceChannel {
         guard pollTask != nil else { return nil }
         pollTask?.cancel()
         pollTask = nil
+        claimTask?.cancel()
+        claimTask = nil
+        claimFirst = nil
+        claimState = .settled
         drainTask?.cancel()
         drainTask = nil
         drainId += 1
@@ -891,6 +979,11 @@ final class VoiceChannel {
         defer { if g == pollGen { pollRunning = false } }
         var backoff = VoiceBackoff()
         var last: Date?
+        // the claim goes first when the server answers fast: a displaced device must not be told takenOver from its old state
+        if claimState == .pending, let first = claimFirst {
+            _ = await withDeadline(Self.claimWait, sleep: deadlineSleep) { await first.value }
+            if Task.isCancelled || g != pollGen { return }
+        }
         while !Task.isCancelled, g == pollGen {
             iterationAt = Date()
             guard let t = transport() else { log("voice: poll: not signed in"); await sleep(5); continue }
@@ -898,10 +991,23 @@ final class VoiceChannel {
             let gap = last.map { String(format: "gap=%.1fs", began.timeIntervalSince($0)) } ?? "gap=-"
             last = began
             do {
-                let msgs = try await t.voiceNext(device: deviceId, wait: wait)
+                let answer = try await t.voiceNext(device: deviceId, wait: wait)
                 if Task.isCancelled || g != pollGen { return }
                 backoff.reset()
                 lastPollOk = Date()
+                if answer.takenOver == true {
+                    if claimState == .pending {
+                        log("voice: poll says takenOver while the claim is not confirmed, ignoring \(gap)")
+                        await sleep(1)
+                        continue
+                    }
+                    guard !tookOver else { return }
+                    tookOver = true
+                    log("voice: poll says takenOver: another device plays now")
+                    onTakenOver?()
+                    return
+                }
+                let msgs = answer.messages
                 log("voice: poll ok n=\(msgs.count) \(gap)")
                 ingest(msgs)
                 // a server that answers an empty poll at once must not be hammered

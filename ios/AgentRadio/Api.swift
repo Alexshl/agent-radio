@@ -254,10 +254,20 @@ extension Api: VoiceTransport {
         try JSONDecoder().decode(QueueInfo.self, from: try await request("GET", "app/queue", query: [URLQueryItem(name: "ignoreSwitch", value: "1")]))
     }
 
-    func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] {
+    /// claim=1 on every poll: only such polls get the immediate takenOver answer (an old server ignores it)
+    static func voiceNextQuery(device: String, wait: Int) -> [URLQueryItem] {
+        [URLQueryItem(name: "device", value: device), URLQueryItem(name: "wait", value: String(wait)), URLQueryItem(name: "claim", value: "1")]
+    }
+
+    func voiceNext(device: String, wait: Int) async throws -> VoiceNextResponse {
         // the server holds the request for up to `wait` s, so the 15 s idle timeout would cut it
-        let data = try await request("GET", "app/voice/next", query: [URLQueryItem(name: "device", value: device), URLQueryItem(name: "wait", value: String(wait))], timeout: TimeInterval(wait) + 15)
-        return try JSONDecoder().decode(VoiceNextResponse.self, from: data).messages
+        let data = try await request("GET", "app/voice/next", query: Self.voiceNextQuery(device: device, wait: wait), timeout: TimeInterval(wait) + 15)
+        return try JSONDecoder().decode(VoiceNextResponse.self, from: data)
+    }
+
+    func voiceClaim(device: String) async throws {
+        struct B: Encodable { let device: String }
+        _ = try await request("POST", "app/voice/claim", body: B(device: device))
     }
 
     func voiceState(id: String, device: String, state: String) async throws {

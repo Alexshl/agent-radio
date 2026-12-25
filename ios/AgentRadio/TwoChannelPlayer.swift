@@ -40,6 +40,8 @@ final class TwoChannelPlayer: ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var speaking = false
     @Published private(set) var note: String?
+    /// another device took the two-channel mode over and this one stopped by itself; until the user starts again
+    @Published private(set) var takenOver = false
     /// switching while playing stops one player and starts the other
     @Published var mode: PlaybackMode {
         didSet {
@@ -48,7 +50,7 @@ final class TwoChannelPlayer: ObservableObject {
             log("mode \(mode.rawValue)")
             ui("mode \(mode.rawValue)")
             switch mode {
-            case .twoChannels: if radio.wantsPlaying { radio.stop(); start() }
+            case .twoChannels: if radio.wantsPlaying { radio.stop(); start(claim: true) }
             case .stream: if isActive { stop(); radio.play() }
             }
         }
@@ -166,6 +168,8 @@ final class TwoChannelPlayer: ObservableObject {
     private var otherAudioTask: Task<Void, Never>?
     private var silent: AVAudioPlayer?
     private var tracker = InterruptionTracker()
+    private var gate = RemoteCommandGate()
+    private var lastRouteHFP = false
     private var watchdog = PlaybackWatchdog()
     private var hintOverride = false
     private var lastProbe: Date?
@@ -213,10 +217,12 @@ final class TwoChannelPlayer: ObservableObject {
 
     func toggle() {
         ui("\(isActive ? "stop" : "play") pressed mode=\(mode.rawValue)")
-        isActive ? stop() : start()
+        if isActive { stop() } else { start(claim: true) }
     }
 
-    func start(rebuilt: Bool = false) {
+    /// `claim`: a person starts the mode (the play button, the mode picker); a rebuild, a resume after a reply or the
+    /// music switch never claim
+    func start(rebuilt: Bool = false, claim: Bool = false) {
         guard !isActive else { return }
         guard api() != nil else { log("not signed in"); return }
         if radio.wantsPlaying { log("radio was playing, stopping it"); radio.stop() }
@@ -225,6 +231,8 @@ final class TwoChannelPlayer: ObservableObject {
         hintOverride = false
         lastProbe = nil
         tick = 0
+        takenOver = false
+        lastRouteHFP = Self.routeIsHFP()
         isActive = true
         RadioPlayer.remoteSuppressed = true
         // as verified: a mixable session and the silent loop first, the exclusive session once the music runs
@@ -265,12 +273,13 @@ final class TwoChannelPlayer: ObservableObject {
 
         let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)
         voiceChannel = voice
+        voice.onTakenOver = { [weak self] in self?.stopTakenOver() }
         music.setVolume(musicBase)
         if !musicOn { music.setUserPaused(true) }
         // a picked phone folder plays instead of the server queue
         syncLocal(id: library.selectedId)
         music.start()
-        voice.start()
+        voice.start(claim: claim)
         configureSession(duck: false)
         // once a second: other apps' audio, stale holds, the keep-alive loop, the watchdog, the voice poll
         otherAudioTask = Task { [weak self] in
@@ -286,6 +295,17 @@ final class TwoChannelPlayer: ObservableObject {
         rebuildTask?.cancel()
         rebuildTask = nil
         teardown()
+    }
+
+    /// another device plays now: everything stops like the stop button; no restart from the watchdog, rebuild, foreground
+    /// or the media reset path (all of them need isActive)
+    private func stopTakenOver() {
+        guard isActive else { return }
+        log("taken over by another device: stopping the mode")
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        teardown()
+        takenOver = true
     }
 
     private func teardown() {
@@ -322,6 +342,8 @@ final class TwoChannelPlayer: ObservableObject {
         guard isActive else { return }
         log("rebuild: \(why)")
         let resume = musicChannel?.localPosition()
+        // a user's start that the server has not confirmed yet must not be lost
+        let claim = voiceChannel?.claimState == .pending
         teardown()
         let departed = departure
         rebuildTask = Task { [weak self] in
@@ -329,7 +351,7 @@ final class TwoChannelPlayer: ObservableObject {
             _ = await withDeadline(3) { await departed?.value }
             guard let self, !Task.isCancelled else { return }
             self.rebuildTask = nil
-            self.start(rebuilt: true)
+            self.start(rebuilt: true, claim: claim)
             self.musicChannel?.forcedResume = resume
             self.watchdog.clearTracking()
         }
@@ -374,7 +396,7 @@ final class TwoChannelPlayer: ObservableObject {
     }
 
     @discardableResult
-    private func configureSession(duck: Bool) -> Bool {
+    private func configureSession(duck: Bool, logFailure: Bool = true) -> Bool {
         let s = AVAudioSession.sharedInstance()
         do {
             // our own music playing: be the main (non-mixable) audio so the headset buttons and Now Playing come to us
@@ -392,27 +414,31 @@ final class TwoChannelPlayer: ObservableObject {
             return true
         } catch {
             sessionOK = false
-            logSession("session config", error)
+            if logFailure { logSession("session config", error) }
             return false
         }
     }
 
-    /// Activates the session; when that fails ('!pla' and others) it is retried after 0.5, 1, 2, 4, 8 s, then every 30 s, until it
-    /// works or a new interruption or a call cancels it. `then` runs after the success (holds are released only then).
+    /// Activates the session; when that fails ('!pla' and others) it is retried on the ActivationRetry schedule until it works or
+    /// a new interruption or a call cancels it. Never during a call or a reply recording. `then` runs after the success (holds are
+    /// released only then). Only the first failure, every fifth retry and the success are logged.
     private func activateWithRetry(_ why: String, then: @escaping () -> Void = {}) {
         activationThens.append(then)
         if activationTask != nil { return }
-        if configureSession(duck: speaking) { runActivated(); return }
+        let blocked = inCall || ReplyAudio.recording
+        if !blocked, configureSession(duck: speaking) { runActivated(); return }
         holdBackground("activation retry", seconds: 40)
-        log("session: activation failed (\(why)), retrying")
+        log(blocked ? "session: activation deferred (\(inCall ? "call" : "recording")) (\(why))" : "session: activation failed (\(why)), retrying")
+        let began = Date()
         activationTask = Task { [weak self] in
             var attempt = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(ActivationRetry.delay(attempt: attempt) * 1_000_000_000))
-                attempt += 1
                 guard let self, !Task.isCancelled, self.isActive else { return }
-                if self.configureSession(duck: self.speaking) {
-                    self.log("session: activated after \(attempt) retries (\(why))")
+                if self.inCall || ReplyAudio.recording { self.holdBackground("activation retry", seconds: 40); continue }
+                attempt += 1
+                if self.configureSession(duck: self.speaking, logFailure: ActivationRetry.logsFailure(retry: attempt)) {
+                    self.log("session: activated after \(attempt) retries, \(String(format: "%.1f", Date().timeIntervalSince(began))) s (\(why))")
                     self.activationTask = nil
                     self.runActivated()
                     return
@@ -580,7 +606,8 @@ final class TwoChannelPlayer: ObservableObject {
         let other = hint && !hintOverride
         let audible = m.isPlaying && !m.userPaused
         if audible != musicAudible { musicAudible = audible }
-        if other != m.yielded, !inCall, !micTaken {
+        // the relay is not reopened while the activation retries run: it is reopened once, after they succeed
+        if other != m.yielded, !inCall, !micTaken, !(!other && activationTask != nil) {
             log("other app audio \(other ? "started" : "stopped")")
             m.yieldToOtherAudio(other)
             if !speaking { activateWithRetry("other app audio \(other ? "started" : "stopped")") }
@@ -676,6 +703,11 @@ final class TwoChannelPlayer: ObservableObject {
     /// headphones out: the voice must not go on through the speaker (private text); hold it until they are back or play is pressed
     private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
         guard isActive else { return }
+        let hfp = Self.routeIsHFP()
+        if hfp != lastRouteHFP {
+            lastRouteHFP = hfp
+            gate.hfpRouteChanged(at: Date())
+        }
         // the headset mic route went away while another app held the audio: the mic looks free
         if micTaken, tracker.routeChanged(hfp: Self.routeIsHFP()) {
             log("route left HFP while held, checking in 0.5 s")
@@ -708,6 +740,12 @@ final class TwoChannelPlayer: ObservableObject {
         if t == 1 {
             cancelActivation()
             sessionOK = false
+            // the headphones went away: iOS reports that as an interruption that never ends, but nobody took the audio.
+            // The "route" hold keeps the voice silent; the loop must go on, or the app sleeps and misses their return
+            if InterruptionRecovery.isRouteLoss(reason: n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt), !inCall {
+                activateWithRetry("route lost") { [weak self] in self?.restartKeepAlive("route lost") }
+                return
+            }
             if inCall || !media {
                 if !speaking { cutVoice() }   // a clip still loading must not start under the call or the recorder
                 // a phone call, dictation or a voice recorder: no sound from us at all until it ends
@@ -732,6 +770,7 @@ final class TwoChannelPlayer: ObservableObject {
 
     /// the audio is ours again: the hold goes, the music is let go (the next second un-yields it), the loop restarts
     private func finishInterruption(_ how: String) {
+        gate.audioReturned(at: Date())
         tracker.clear()
         lastProbe = nil
         voiceChannel?.release("interruption", how)
@@ -841,8 +880,12 @@ final class TwoChannelPlayer: ObservableObject {
                         self.setMusicOn(true, "play pressed")
                     // the system may keep sending pause for the headset press; pause while paused means resume
                     case "pause", "togglePlayPause":
-                        // the headset itself may send pause while its mic opens: that must not start the music into a dictation
-                        if self.micTaken, Self.routeIsHFP() { self.log("\(name) ignored: the headset mic is in use"); return }
+                        // the headphones send a pause of their own around a dictation: not a press (the window logic is in the gate)
+                        if let ignored = self.gate.ignoreReason(command: name, heldFor: self.micTaken ? (self.tracker.since.map { Date().timeIntervalSince($0) } ?? 0) : nil,
+                                                                    hfpNow: Self.routeIsHFP(), now: Date()) {
+                            self.log("\(name) ignored: \(ignored.reason)")
+                            return
+                        }
                         // pause only what is audible now; pause on silent music (switch off, paused) means resume
                         let pause = m.isPlaying && !m.userPaused
                         self.setMusicOn(!pause, "\(name) pressed")
@@ -887,6 +930,7 @@ final class TwoChannelPlayer: ObservableObject {
         s.add("hint", a.secondaryAudioShouldBeSilencedHint ? 1 : 0)
         s.add("otherAudio", a.isOtherAudioPlaying ? 1 : 0)
         s.add("route", Self.routeText())
+        s.add("hw", "\(a.currentRoute.outputs.first?.portType.rawValue ?? "-") \(Int(a.sampleRate.rounded()))Hz io=\(Int((a.ioBufferDuration * 1000).rounded()))ms")
         let age = v?.pollAge(now) ?? 0
         s.add("pollAge", "\(Int(age))s", volatile: true)
         s.add("pollsOk", age < 60 ? 1 : 0)

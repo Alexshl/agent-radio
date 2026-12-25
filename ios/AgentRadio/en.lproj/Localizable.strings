@@ -47,6 +47,7 @@
 "live.delay" = "● Delay %lld s";
 "live.noConnection" = "● No connection";
 "now.musicOff" = "Music is off, voice is on";
+"now.takenOver" = "The radio plays on another device";
 "now.noBackground" = "Music is not playing: voice will not sound in the background, keep the app open";
 "source.silence" = "Silence";
 "source.library" = "Whole library";

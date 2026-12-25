@@ -14,7 +14,8 @@ private final class MockTransport: VoiceTransport, @unchecked Sendable {
         if queueFailures > 0 { queueFailures -= 1; throw ApiError.http(503) }
         return queueResult
     }
-    func voiceNext(device: String, wait: Int) async throws -> [VoiceMessage] { [] }
+    func voiceNext(device: String, wait: Int) async throws -> VoiceNextResponse { VoiceNextResponse(messages: []) }
+    func voiceClaim(device: String) async throws {}
     func voiceState(id: String, device: String, state: String) async throws {
         if failReports > 0 { failReports -= 1; throw ApiError.http(500) }
         reports.append((id, state))

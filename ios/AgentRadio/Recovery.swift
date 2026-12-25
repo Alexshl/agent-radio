@@ -127,6 +127,9 @@ enum InterruptionRecovery {
     }
 
     static let timerAge: TimeInterval = 30
+
+    /// AVAudioSession.InterruptionReason.routeDisconnected (iOS 17)
+    static func isRouteLoss(reason: UInt?) -> Bool { reason == 4 }
     static let foregroundAge: TimeInterval = 5
     static let probeEvery: TimeInterval = 30
 
@@ -151,10 +154,48 @@ enum InterruptionRecovery {
 // MARK: - Session activation retry
 
 enum ActivationRetry {
-    /// 0.5, 1, 2, 4, 8 s, then every 30 s
+    /// 0.3, 0.5, then every 0.7 s until about 12 s since the first failure, then 2, 4, 8 s, then every 30 s
     static func delay(attempt: Int) -> TimeInterval {
-        let steps: [TimeInterval] = [0.5, 1, 2, 4, 8]
-        return attempt < steps.count ? steps[attempt] : 30
+        switch attempt {
+        case 0: return 0.3
+        case 1: return 0.5
+        case 2..<18: return 0.7
+        case 18: return 2
+        case 19: return 4
+        case 20: return 8
+        default: return 30
+        }
+    }
+
+    /// a failed retry is logged for the first failure (outside this) and then for every fifth retry
+    static func logsFailure(retry: Int) -> Bool { retry % 5 == 0 }
+}
+
+// MARK: - Remote commands that are not the user
+
+/// The headphones send "pause" on their own when a dictation ends or starts (and our silent loop makes iOS think we always
+/// play), so "pause" is ignored while a dictation holds the audio, for 3 s after the audio came back and for 3 s after
+/// a Bluetooth HFP route change. "play", next and previous are never ignored.
+struct RemoteCommandGate {
+    static let window: TimeInterval = 3
+
+    private(set) var returnedAt: Date?
+    private(set) var hfpChangeAt: Date?
+
+    /// the session was activated successfully after an interruption (finishInterruption)
+    mutating func audioReturned(at now: Date) { returnedAt = now }
+    /// the route changed to or from bluetoothHFP
+    mutating func hfpRouteChanged(at now: Date) { hfpChangeAt = now }
+
+    /// why the command is ignored (and how old the reason is, nil when it has no age); nil when it must be handled
+    /// `heldFor`: how long an interruption has held the audio (nil: none). Only a hold that is fresh or still on the headset mic
+    /// is a dictation; a press during an older one is the user's and must be able to free a stuck radio
+    func ignoreReason(command: String, heldFor: TimeInterval?, hfpNow: Bool, now: Date) -> (reason: String, age: TimeInterval?)? {
+        guard command == "pause" || command == "togglePlayPause" else { return nil }
+        if let h = heldFor, hfpNow || h < Self.window { return ("an interruption holds the audio", h) }
+        if let t = returnedAt, now.timeIntervalSince(t) < Self.window { return ("audio came back \(String(format: "%.1f", now.timeIntervalSince(t))) s ago", now.timeIntervalSince(t)) }
+        if let t = hfpChangeAt, now.timeIntervalSince(t) < Self.window { return ("headset route changed \(String(format: "%.1f", now.timeIntervalSince(t))) s ago", now.timeIntervalSince(t)) }
+        return nil
     }
 }
 

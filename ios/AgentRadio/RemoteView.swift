@@ -222,6 +222,10 @@ private struct NowSection: View {
                     Text(verbatim: (twoChannel.isActive ? twoChannel.note : nil) ?? store.live?.title ?? radio.trackTitle ?? "—")
                         .font(.headline).lineLimit(2)
                     LiveState()
+                    if twoChannel.takenOver, !twoChannel.isActive {
+                        Text(tr("now.takenOver"))
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     if twoChannel.isActive, !twoChannel.musicOn, twoChannel.status == .voiceOnly {
                         Text("now.musicOff")
                             .font(.caption).foregroundStyle(.secondary)
