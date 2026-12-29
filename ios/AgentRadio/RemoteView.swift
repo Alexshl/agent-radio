@@ -18,7 +18,6 @@ struct RemoteView: View {
             Group {
                 if store.signedIn { remote } else { SignInView() }
             }
-            .navigationTitle(Text("remote.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { if store.signedIn { StatusPill() } }
@@ -58,15 +57,17 @@ struct RemoteView: View {
     private var remote: some View {
         Group {
             if sizeClass == .regular {
-                // iPad / wide window: player, levels and replay on the left, sources on the right
+                // iPad / wide window: player and levels on the left, replay and sources on the right
                 HStack(alignment: .top, spacing: 0) {
                     List {
                         NowSection()
                         LevelsSection()
-                        ReplaySection()
                     }
                     .frame(maxWidth: 520)
-                    List { SourcesSection() }
+                    List {
+                        ReplaySection()
+                        SourcesSection()
+                    }
                 }
             } else {
                 List {

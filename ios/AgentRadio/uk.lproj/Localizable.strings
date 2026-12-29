@@ -14,7 +14,6 @@
 "log.title" = "Журнал";
 "log.copy" = "Копіювати журнал";
 "log.empty" = "Подій ще немає";
-"remote.title" = "Пульт";
 "player.tab" = "Плеєр";
 "server.title" = "Сервер";
 "server.placeholder" = "radio.example.com";
@@ -22,7 +21,7 @@
 "server.change" = "Сервер";
 "server.footer" = "Введіть домен. Далі увійдіть логіном і паролем на сторінці сайту — посилання на потік підтягнеться саме.";
 "menu.signout" = "Вийти";
-"signin.footer" = "Вхід відкриється на сторінці сайту: можна паролем або passkey.";
+"signin.footer" = "Вхід відкриється на сторінці сайту.";
 "signin.button" = "Увійти";
 "server.invalid" = "Потрібна адреса з https (наприклад, radio.example.com)";
 "signin.openFailed" = "Не вдалося відкрити вхід";

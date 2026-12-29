@@ -14,7 +14,6 @@
 "log.title" = "Log";
 "log.copy" = "Copy log";
 "log.empty" = "No events yet";
-"remote.title" = "Remote";
 "player.tab" = "Player";
 "server.title" = "Server";
 "server.placeholder" = "radio.example.com";
@@ -22,7 +21,7 @@
 "server.change" = "Server";
 "server.footer" = "Enter the domain, then sign in on the site's page. The stream link is picked up automatically.";
 "menu.signout" = "Sign out";
-"signin.footer" = "Sign-in opens on the site's page: a password or a passkey works.";
+"signin.footer" = "Sign-in opens on the site page.";
 "signin.button" = "Sign in";
 "server.invalid" = "An https address is required (for example radio.example.com)";
 "signin.openFailed" = "Couldn't open sign-in";
