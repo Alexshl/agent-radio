@@ -97,6 +97,60 @@ final class PhoneVoiceTests: XCTestCase {
     }
 }
 
+final class VoiceMenuTests: XCTestCase {
+    private let server = [VoicesInfo.Voice(key: "s:ru", label: "Nikita", lang: "ru"), .init(key: "s:uk", label: "Mykyta", lang: "uk"),
+                          .init(key: "s:any", label: "Any", lang: "multi")]
+    private let phone = [PhoneVoice.Voice(id: "lesya", language: "uk-UA", quality: 1, name: "Lesya"),
+                         .init(id: "lesya2", language: "uk-UA", quality: 2, name: "Lesya"),
+                         .init(id: "milena", language: "ru-RU", quality: 1, name: "Milena")]
+
+    private func menu(voice: String?, lang: String = "uk", chosen: String? = nil) -> VoiceMenu? {
+        VoiceMenu(server: server, defaultVoice: "s:uk", voice: voice, lang: lang, installed: phone, chosen: chosen)
+    }
+
+    func testOnlyVoicesOfTheLanguageAndTheDefaultIsSelected() {
+        let m = menu(voice: nil)
+        XCTAssertEqual(m?.server.map(\.id), ["s:uk", "s:any"])
+        XCTAssertEqual(m?.phone.map(\.id), ["device:lesya2", "device:lesya"])
+        XCTAssertEqual(m?.phone.map(\.enhanced), [true, false])
+        XCTAssertEqual(m?.selected, "s:uk")
+    }
+
+    func testDeviceVoiceIsTheChosenOneOrTheBest() {
+        XCTAssertEqual(menu(voice: "device", chosen: "lesya")?.selected, "device:lesya")
+        XCTAssertEqual(menu(voice: "device")?.selected, "device:lesya2")
+        // chosen but removed from the device
+        XCTAssertEqual(menu(voice: "device", chosen: "gone")?.selected, "device:lesya2")
+        XCTAssertEqual(menu(voice: "device", lang: "lt")?.selected, "")
+    }
+
+    func testTheVoiceInUseStaysInTheList() {
+        XCTAssertEqual(menu(voice: "s:ru")?.server.map(\.id), ["s:ru", "s:uk", "s:any"])
+        XCTAssertEqual(menu(voice: "s:removed")?.selected, "")
+    }
+
+    func testNoMenuWithoutVoices() {
+        XCTAssertNil(VoiceMenu(server: nil, defaultVoice: nil, voice: nil, lang: "uk", installed: phone, chosen: nil))
+        XCTAssertNil(VoiceMenu(server: [], defaultVoice: nil, voice: nil, lang: "lt", installed: phone, chosen: nil))
+    }
+
+    func testVoicesAnswerDecodes() throws {
+        let j = #"{"voices":[{"key":"local:silero-uk/mykyta","provider":"local","id":"silero-uk/mykyta","label":"Mykyta","lang":"uk"}],"defaultVoice":null,"settings":{"voice":"device","speechRate":1.1}}"#
+        let v = try JSONDecoder().decode(VoicesInfo.self, from: Data(j.utf8))
+        XCTAssertEqual(v.voices.map(\.label), ["Mykyta"])
+        XCTAssertNil(v.defaultVoice)
+    }
+
+    func testTheChoiceIsKeptPerLanguage() throws {
+        let name = "voice-menu-tests"
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        PhoneVoice.choose("lesya", lang: "uk", defaults: d)
+        XCTAssertEqual(PhoneVoice.chosen(lang: "uk-UA", defaults: d), "lesya")
+        XCTAssertNil(PhoneVoice.chosen(lang: "ru", defaults: d))
+    }
+}
+
 final class PollQueryTests: XCTestCase {
     func testPollCarriesClaimOne() {
         let q = Api.voiceNextQuery(device: "d", wait: 25)

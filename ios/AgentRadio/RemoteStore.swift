@@ -30,6 +30,12 @@ final class RemoteStore: NSObject, ObservableObject {
     /// returns the task that sends DELETE voice/device, which the logout call waits for
     var onSignOut: (() -> Task<Void, Never>?)?
 
+    /// the server voices; nil until loaded, the voice row stays hidden then
+    @Published private(set) var voices: VoicesInfo?
+    private var voicesLang: String?
+    /// the voice picked in the menu until the server confirms it
+    @Published private(set) var pickedVoice: String?
+
     init(player: RadioPlayer) {
         self.player = player
         super.init()
@@ -136,6 +142,7 @@ final class RemoteStore: NSObject, ObservableObject {
         signedIn = false
         radio = nil
         live = nil
+        voices = nil
         player?.log.add("signed out")
         guard let ended else { return }
         Task {
@@ -176,7 +183,18 @@ final class RemoteStore: NSObject, ObservableObject {
                 player?.saveURL(url.absoluteString)
             }
             await refreshLive()
+            await refreshVoices(lang: r.settings?.lang)
         } catch { handle(error, epoch: ep) }
+    }
+
+    /// the voice list changes with the summary language (the default voice does); a failure is tried again on the next refresh
+    private func refreshVoices(lang: String?) async {
+        guard let api, let lang, voices == nil || voicesLang != lang else { return }
+        let ep = epoch
+        let v = try? await api.voices()
+        guard ep == epoch, let v else { return }
+        voices = v
+        voicesLang = lang
     }
 
     private func refreshLive() async {
@@ -226,6 +244,25 @@ final class RemoteStore: NSObject, ObservableObject {
             do { try await api.setWaitVoice(on) } catch { handle(error); notice = tr("notice.settingFailed") }
             await refresh()
             waitVoice = nil
+        }
+    }
+
+    /// a row of the voice menu: a server voice, or a voice of this device (kept here; the server only learns "device")
+    func pickVoice(_ id: String, lang: String) {
+        guard let api, !id.isEmpty else { return }
+        player?.log.add("ui: voice \(id) for \(lang)")
+        var key = id
+        if id.hasPrefix(VoiceMenu.devicePrefix) {
+            PhoneVoice.choose(String(id.dropFirst(VoiceMenu.devicePrefix.count)), lang: lang)
+            key = VoiceMenu.device
+        }
+        pickedVoice = id
+        Task {
+            if key != radio?.settings?.voice {
+                do { try await api.setVoice(key) } catch { handle(error); notice = tr("notice.settingFailed") }
+                await refresh()
+            }
+            if pickedVoice == id { pickedVoice = nil }
         }
     }
 

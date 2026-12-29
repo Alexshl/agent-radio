@@ -262,9 +262,46 @@ private struct LevelsSection: View {
     @State private var music: Double = 0
     @State private var voice: Double = 0
     @State private var loadedFor: String?
+    @State private var installed: [PhoneVoice.Voice] = []
+
+    private var voiceMenu: VoiceMenu? {
+        guard let r = store.radio, let lang = r.settings?.lang else { return nil }
+        return VoiceMenu(server: store.voices?.voices, defaultVoice: store.voices?.defaultVoice, voice: r.settings?.voice, lang: lang,
+                         installed: installed, chosen: PhoneVoice.chosen(lang: lang))
+    }
+
+    /// the server voices, then the voices of this device; only the two channels can play the latter
+    private func voiceRow(_ menu: VoiceMenu, lang: String) -> some View {
+        let selected = store.pickedVoice ?? menu.selected
+        let onDevice = selected.hasPrefix(VoiceMenu.devicePrefix)
+        return VStack(alignment: .leading, spacing: 2) {
+            Picker(selection: Binding(get: { selected }, set: { store.pickVoice($0, lang: lang) })) {
+                if selected.isEmpty { Text(verbatim: "—").tag("") }
+                if !menu.server.isEmpty {
+                    Section("voice.server") { ForEach(menu.server) { Text(verbatim: $0.name).tag($0.id) } }
+                }
+                if !menu.phone.isEmpty, twoChannel.mode == .twoChannels || onDevice {
+                    Section("voice.device") {
+                        ForEach(menu.phone) { Text(verbatim: $0.enhanced ? "\($0.name) (\(tr("voice.enhanced")))" : $0.name).tag($0.id) }
+                    }
+                }
+            } label: {
+                Label { Text("voice.title") } icon: { Image(systemName: "text.bubble") }
+            }
+            if onDevice {
+                Text(twoChannel.mode == .twoChannels ? "voice.deviceHint" : "voice.streamHint")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func loadInstalled() async {
+        installed = await Task.detached { PhoneVoice.installed() }.value
+    }
 
     var body: some View {
         Section {
+            if let menu = voiceMenu, let lang = store.radio?.settings?.lang { voiceRow(menu, lang: lang) }
             if twoChannel.mode == .twoChannels {
                 deviceLevel("levels.voice", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
                 deviceLevel("levels.music", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
@@ -320,6 +357,9 @@ private struct LevelsSection: View {
         } header: {
             Text("levels.header")
         }
+        .task { await loadInstalled() }
+        // a voice may have been downloaded in the system settings meanwhile
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in Task { await loadInstalled() } }
         .onReceive(store.$radio) { r in
             guard let r, loadedFor != r.station.id else { return }
             loadedFor = r.station.id

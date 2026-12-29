@@ -99,3 +99,9 @@
 "live.noServer" = "● No server connection";
 "live.problem" = "● Audio problem";
 "log.share" = "Share log";
+"voice.title" = "Voice";
+"voice.server" = "Radio voices";
+"voice.device" = "Voices of this device";
+"voice.enhanced" = "enhanced";
+"voice.deviceHint" = "Every device reads the summaries by itself, with its own voice.";
+"voice.streamHint" = "The voice of the device is heard only in the two-channel mode.";

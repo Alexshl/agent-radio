@@ -65,23 +65,61 @@ struct VoiceMessage: Decodable, Equatable {
 
 /// The voice of the phone for messages without a server clip.
 enum PhoneVoice {
-    struct Voice: Equatable { let id, language: String; let quality: Int }
+    struct Voice: Equatable { let id, language: String; let quality: Int; var name = "" }
 
-    /// the best installed voice of the language ("ru" matches "ru-RU"); nil when there is none
-    static func pick(lang: String, from voices: [Voice]) -> Voice? {
+    /// the installed voices of the language ("ru" matches "ru-RU")
+    static func of(lang: String, in voices: [Voice]) -> [Voice] {
         let want = lang.lowercased().prefix(2)
-        return voices.filter { $0.language.lowercased().prefix(while: { $0 != "-" && $0 != "_" }) == want }.max { $0.quality < $1.quality }
+        return voices.filter { $0.language.lowercased().prefix(while: { $0 != "-" && $0 != "_" }) == want }
     }
+
+    /// the voice chosen on this device while it is installed, else the best one of the language; nil when there is none
+    static func pick(lang: String, from voices: [Voice], chosen: String? = nil) -> Voice? {
+        let all = of(lang: lang, in: voices)
+        return all.first { $0.id == chosen } ?? all.max { $0.quality < $1.quality }
+    }
+
+    private static func key(_ lang: String) -> String { "phoneVoice.\(lang.lowercased().prefix(2))" }
+    /// the voice chosen on this device, one per language
+    static func chosen(lang: String, defaults: UserDefaults = .standard) -> String? { defaults.string(forKey: key(lang)) }
+    static func choose(_ id: String, lang: String, defaults: UserDefaults = .standard) { defaults.set(id, forKey: key(lang)) }
 
     static func installed() -> [Voice] {
         AVSpeechSynthesisVoice.speechVoices()
             .filter { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice) }
-            .map { Voice(id: $0.identifier, language: $0.language, quality: $0.quality.rawValue) }
+            .map { Voice(id: $0.identifier, language: $0.language, quality: $0.quality.rawValue, name: $0.name) }
     }
 
     /// one log line: which voices the phone has for the languages of the station
     static func summary(_ voices: [Voice]) -> String {
         ["ru", "uk"].map { l in "\(l)=\(pick(lang: l, from: voices).map { "\($0.id) q\($0.quality)" } ?? "NONE")" }.joined(separator: " ")
+    }
+}
+
+/// The voice row: the server voices of the summary language, then the voices of the device.
+struct VoiceMenu: Equatable {
+    static let device = "device"
+    static let devicePrefix = "device:"
+
+    struct Item: Equatable, Identifiable { let id, name: String; var enhanced = false }
+    let server, phone: [Item]
+    /// the id of the voice that speaks now; "" when it is not known
+    let selected: String
+
+    /// nil: nothing to choose from (an older server, or no voice for the language)
+    init?(server all: [VoicesInfo.Voice]?, defaultVoice: String?, voice: String?, lang: String?, installed: [PhoneVoice.Voice], chosen: String?) {
+        guard let all, let lang else { return nil }
+        let current = voice ?? defaultVoice
+        // the voice in use stays in the list even when it speaks another language
+        server = all.filter { $0.lang == lang || $0.lang == "multi" || $0.key == current }.map { Item(id: $0.key, name: $0.label) }
+        phone = PhoneVoice.of(lang: lang, in: installed).sorted { ($1.quality, $0.name) < ($0.quality, $1.name) }
+            .map { Item(id: Self.devicePrefix + $0.id, name: $0.name, enhanced: $0.quality > 1) }
+        if server.isEmpty && phone.isEmpty { return nil }
+        if current == Self.device {
+            selected = PhoneVoice.pick(lang: lang, from: installed, chosen: chosen).map { Self.devicePrefix + $0.id } ?? ""
+        } else {
+            selected = server.contains { $0.id == current } ? current ?? "" : ""
+        }
     }
 }
 
@@ -1249,7 +1287,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         let channel = pan == 0 ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first?.channels?.first { $0.channelLabel == ear }
         synth.outputChannels = channel.map { [$0] }
         let want = lang() ?? Locale.preferredLanguages.first ?? "en-US"
-        if let v = PhoneVoice.pick(lang: want, from: PhoneVoice.installed()) {
+        if let v = PhoneVoice.pick(lang: want, from: PhoneVoice.installed(), chosen: PhoneVoice.chosen(lang: want)) {
             u.voice = AVSpeechSynthesisVoice(identifier: v.id)
             log("voice: phone voice \(v.id) for \(want) spokenText=\(m.spokenText != nil)")
         } else {

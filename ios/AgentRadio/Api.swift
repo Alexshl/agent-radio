@@ -57,11 +57,22 @@ struct RadioInfo: Decodable {
         let waitVoiceReply: Bool?
         /// the language of the spoken summaries ("ru", "uk")
         var lang: String? = nil
+        /// the key of a server voice, "device" (every device reads by itself, no clips) or nil (the server default)
+        var voice: String? = nil
     }
     let station: Station
     let settings: Settings?
     let presets: [Preset]
     let messages: [Message]
+}
+
+/// GET app/voices
+struct VoicesInfo: Decodable {
+    /// lang "multi" speaks any language
+    struct Voice: Decodable, Equatable { let key, label, lang: String }
+    let voices: [Voice]
+    /// what speaks when no voice is chosen, for the summary language of the account
+    let defaultVoice: String?
 }
 
 struct LiveInfo: Decodable {
@@ -193,6 +204,7 @@ struct Api {
     func history() async throws -> History { try await get("app/history") }
 
     func radio() async throws -> RadioInfo { try await get("app/radio") }
+    func voices() async throws -> VoicesInfo { try await get("app/voices") }
     func live() async throws -> LiveInfo { try await get("app/live") }
 
     func setSource(_ s: Source) async throws { _ = try await request("PUT", "app/station/source", body: s) }
@@ -200,6 +212,11 @@ struct Api {
     func setWaitVoice(_ on: Bool) async throws {
         struct B: Encodable { let waitVoiceReply: Bool }
         _ = try await request("PATCH", "app/settings", body: B(waitVoiceReply: on))
+    }
+
+    func setVoice(_ key: String) async throws {
+        struct B: Encodable { let voice: String }
+        _ = try await request("PATCH", "app/settings", body: B(voice: key))
     }
 
     func setMusic(_ on: Bool) async throws {
