@@ -1161,6 +1161,8 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     var didSpeak: () -> Void = {}
     /// the session is activated again before a clip that stopped without a callback is retried
     var reactivate: () -> Void = {}
+    /// the synthesizer was used: the output buffer is asked for again
+    var synthUsed: () -> Void = {}
     /// the language of the spoken summaries (settings.lang); nil: unknown, the phone's language is used
     var lang: () -> String? = { nil }
     /// the clip that plays now and where it is (diagnostics)
@@ -1170,7 +1172,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     /// -1 left ear only, 0 both, 1 right ear only
     var pan: Float = 0 { didSet { audio?.pan = pan } }
     private var audio: AVAudioPlayer?
-    private let synth = AVSpeechSynthesizer()
+    private var synth = AVSpeechSynthesizer()
     private var finish: CheckedContinuation<Bool, Never>?
     private var onSpeechStart: (() -> Void)?
     /// bumped by cancel(): a message that was still loading when it happened makes no sound
@@ -1277,6 +1279,11 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         synthWatch.cancel()
         overall.cancel()
         onSpeechStart = nil
+        // the synthesizer leaves the output with a 6 ms buffer for as long as it lives; the clips after it sound choppy
+        synth.delegate = nil
+        synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        synthUsed()
         if ok { once() }
         return ok
     }

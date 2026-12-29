@@ -278,6 +278,7 @@ final class TwoChannelPlayer: ObservableObject {
         }
         playback.volume = voiceBase
         playback.reactivate = { [weak self] in self?.configureSession(duck: true) }
+        playback.synthUsed = { [weak self] in self?.requestBuffer() }
         playback.lang = { [weak self] in self?.summaryLang() }
         voicePlayback = playback
 
@@ -405,9 +406,15 @@ final class TwoChannelPlayer: ObservableObject {
         log("\(what) error code=\(e.code) domain=\(e.domain) \(e.localizedDescription)")
     }
 
+    /// the usual 23 ms: a shorter buffer only costs dropouts here
+    private func requestBuffer() {
+        do { try AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.023) } catch { logSession("io buffer", error) }
+    }
+
     @discardableResult
     private func configureSession(duck: Bool, logFailure: Bool = true) -> Bool {
         let s = AVAudioSession.sharedInstance()
+        requestBuffer()
         do {
             // our own music playing: be the main (non-mixable) audio so the headset buttons and Now Playing come to us
             if let m = musicChannel, !m.yielded {
