@@ -26,6 +26,12 @@ struct AgentRadioApp: App {
         vr.api = { [weak store] in store?.currentApi }
         let two = TwoChannelPlayer(radio: player, api: { [weak store] in store?.currentApi })
         two.observeSource(store.$radio.map { r in r.map { "\($0.station.source)|\($0.station.musicOn.map(String.init) ?? "-")" } }.eraseToAnyPublisher())
+        two.summaryLang = { [weak store] in store?.radio?.settings?.lang }
+        // which voices the phone has for messages without a clip (the list is slow to load, not on the main thread)
+        Task { @MainActor [weak player] in
+            let line = await Task.detached { PhoneVoice.summary(PhoneVoice.installed()) }.value
+            player?.log.add("voice: phone voices \(line)")
+        }
         // two-channel mode has its own switch and sliders; the station's balance is only their first value
         store.$radio.compactMap { $0?.station }.sink { [weak two] s in two?.adoptStationLevels(musicDb: s.musicGainDb, voiceDb: s.voiceGainDb) }.store(in: &two.cancellablesForApp)
         // the station changed to a real source elsewhere (web, another device): the phone folder is dropped

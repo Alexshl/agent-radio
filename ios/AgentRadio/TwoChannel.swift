@@ -56,6 +56,33 @@ struct VoiceMessage: Decodable, Equatable {
     let durationSec: Double?
     let createdAt: String?
     let audioUrl: String?
+    /// what is spoken (the text translated to the summary language); absent on an older server
+    var spokenText: String? = nil
+
+    /// what the phone reads when there is no clip
+    var fallbackText: String { spokenText.flatMap { $0.isEmpty ? nil : $0 } ?? text }
+}
+
+/// The voice of the phone for messages without a server clip.
+enum PhoneVoice {
+    struct Voice: Equatable { let id, language: String; let quality: Int }
+
+    /// the best installed voice of the language ("ru" matches "ru-RU"); nil when there is none
+    static func pick(lang: String, from voices: [Voice]) -> Voice? {
+        let want = lang.lowercased().prefix(2)
+        return voices.filter { $0.language.lowercased().prefix(while: { $0 != "-" && $0 != "_" }) == want }.max { $0.quality < $1.quality }
+    }
+
+    static func installed() -> [Voice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice) }
+            .map { Voice(id: $0.identifier, language: $0.language, quality: $0.quality.rawValue) }
+    }
+
+    /// one log line: which voices the phone has for the languages of the station
+    static func summary(_ voices: [Voice]) -> String {
+        ["ru", "uk"].map { l in "\(l)=\(pick(lang: l, from: voices).map { "\($0.id) q\($0.quality)" } ?? "NONE")" }.joined(separator: " ")
+    }
 }
 
 struct VoiceNextResponse: Decodable {
@@ -852,7 +879,7 @@ final class VoiceChannel {
 
     /// last resort for one message in drain: download 30 s + the clip (or the text read aloud) + 15 s
     nonisolated static func defaultDeadline(_ m: VoiceMessage) -> TimeInterval {
-        30 + (m.durationSec ?? Double(m.text.count) * 0.15 + 10) + 15
+        30 + (m.durationSec ?? Double(m.fallbackText.count) * 0.15 + 10) + 15
     }
 
     /// `claim`: a person started the mode, so this device tells the server it is the one that plays now
@@ -1134,6 +1161,8 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
     var didSpeak: () -> Void = {}
     /// the session is activated again before a clip that stopped without a callback is retried
     var reactivate: () -> Void = {}
+    /// the language of the spoken summaries (settings.lang); nil: unknown, the phone's language is used
+    var lang: () -> String? = { nil }
     /// the clip that plays now and where it is (diagnostics)
     var clipPosition: Double? { audio?.currentTime }
     /// the «Голос» slider, 0...1
@@ -1211,13 +1240,19 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
         } else {
             log("voice: FALLBACK on-device speech \(m.id.prefix(8))")
         }
-        let u = AVSpeechUtterance(string: m.text)
+        let u = AVSpeechUtterance(string: m.fallbackText)
         u.volume = volume
         // the synthesizer has no pan: it is given the one channel of the output instead (nil: all of them)
         let ear = pan < 0 ? kAudioChannelLabel_Left : kAudioChannelLabel_Right
         let channel = pan == 0 ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first?.channels?.first { $0.channelLabel == ear }
         synth.outputChannels = channel.map { [$0] }
-        u.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first ?? "en-US")
+        let want = lang() ?? Locale.preferredLanguages.first ?? "en-US"
+        if let v = PhoneVoice.pick(lang: want, from: PhoneVoice.installed()) {
+            u.voice = AVSpeechSynthesisVoice(identifier: v.id)
+            log("voice: phone voice \(v.id) for \(want) spokenText=\(m.spokenText != nil)")
+        } else {
+            log("voice: NO phone voice for \(want), the system default reads")
+        }
         synthStarted = false
         onSpeechStart = { [weak self] in self?.synthStarted = true; once() }
         // the synthesizer must start within 5 s and finish within a time by the text length
@@ -1229,7 +1264,7 @@ final class ClipVoicePlayback: NSObject, VoicePlayback {
             self.resume(false)
         }
         let overall = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64((10 + Double(m.text.count) * 0.15) * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64((10 + Double(m.fallbackText.count) * 0.15) * 1_000_000_000))
             guard let self, !Task.isCancelled, self.finish != nil else { return }
             self.log("voice: speech took too long, cut")
             self.synth.stopSpeaking(at: .immediate)

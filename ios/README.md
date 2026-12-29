@@ -47,6 +47,7 @@ The setting «Відтворення» in «Рівні» chooses between «Зв�
 - `/stream` is not opened in this mode.
 - Server voice clips get +12 dB on the device (`VoiceBoost`: speech EQ, gain, then a look-ahead peak limiter at -1 dBFS) before playback; the «Голос» slider scales on top.
 - «Голос без музики» («Рівні»): both ears, left or right. The one ear applies only while no music plays (ours or another app's) and not on the phone's own speaker; with music the voice is in both.
+- A message without a server clip is read by the phone: `spokenText` (else `text`) with the best installed voice of `settings.lang`; a missing voice is logged.
 - Server side: `docs/voice-channel.md`.
 
 The sources are the server's stations and the folders of the device; the server's own folders and playlists are not shown.

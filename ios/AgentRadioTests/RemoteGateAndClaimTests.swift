@@ -71,6 +71,32 @@ final class TakenOverDecodingTests: XCTestCase {
     }
 }
 
+final class PhoneVoiceTests: XCTestCase {
+    private let voices = [PhoneVoice.Voice(id: "en", language: "en-US", quality: 3), .init(id: "ru1", language: "ru-RU", quality: 1),
+                          .init(id: "ru2", language: "ru-RU", quality: 2)]
+
+    func testTheBestVoiceOfTheLanguageIsPicked() {
+        XCTAssertEqual(PhoneVoice.pick(lang: "ru", from: voices)?.id, "ru2")
+        XCTAssertEqual(PhoneVoice.pick(lang: "ru-RU", from: voices)?.id, "ru2")
+        XCTAssertNil(PhoneVoice.pick(lang: "uk", from: voices))
+        XCTAssertEqual(PhoneVoice.summary(voices), "ru=ru2 q2 uk=NONE")
+    }
+
+    func testFallbackReadsTheSpokenText() throws {
+        func m(_ extra: String) throws -> VoiceMessage {
+            try JSONDecoder().decode(VoiceMessage.self, from: Data("{\"id\":\"a\",\"text\":\"orig\"\(extra)}".utf8))
+        }
+        XCTAssertEqual(try m(",\"spokenText\":\"translated\"").fallbackText, "translated")
+        XCTAssertEqual(try m(",\"spokenText\":null").fallbackText, "orig")
+        XCTAssertEqual(try m("").fallbackText, "orig")
+    }
+
+    func testSettingsLanguageIsOptional() throws {
+        XCTAssertEqual(try JSONDecoder().decode(RadioInfo.Settings.self, from: Data(#"{"lang":"ru"}"#.utf8)).lang, "ru")
+        XCTAssertNil(try JSONDecoder().decode(RadioInfo.Settings.self, from: Data("{}".utf8)).lang)
+    }
+}
+
 final class PollQueryTests: XCTestCase {
     func testPollCarriesClaimOne() {
         let q = Api.voiceNextQuery(device: "d", wait: 25)

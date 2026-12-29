@@ -47,6 +47,8 @@ final class TwoChannelPlayer: ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var speaking = false
     @Published private(set) var note: String?
+    /// the language of the spoken summaries, from the station settings
+    var summaryLang: () -> String? = { nil }
     /// another device took the two-channel mode over and this one stopped by itself; until the user starts again
     @Published private(set) var takenOver = false
     /// switching while playing stops one player and starts the other
@@ -276,6 +278,7 @@ final class TwoChannelPlayer: ObservableObject {
         }
         playback.volume = voiceBase
         playback.reactivate = { [weak self] in self?.configureSession(duck: true) }
+        playback.lang = { [weak self] in self?.summaryLang() }
         voicePlayback = playback
 
         let voice = VoiceChannel(deviceId: PlayerDevice.id(defaults), transport: transport, playback: playback, log: logLine)

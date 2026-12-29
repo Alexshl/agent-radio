@@ -53,7 +53,11 @@ struct RadioInfo: Decodable {
         let host: String?
         let canReply: Bool?
     }
-    struct Settings: Decodable { let waitVoiceReply: Bool? }
+    struct Settings: Decodable {
+        let waitVoiceReply: Bool?
+        /// the language of the spoken summaries ("ru", "uk")
+        var lang: String? = nil
+    }
     let station: Station
     let settings: Settings?
     let presets: [Preset]
