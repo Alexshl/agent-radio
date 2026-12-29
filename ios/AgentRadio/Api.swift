@@ -48,7 +48,6 @@ struct RadioInfo: Decodable {
         let musicOn: Bool?
     }
     struct Preset: Decodable, Identifiable { let id, name, description, url: String }
-    struct Playlist: Decodable, Identifiable { let id, name: String; let count: Int }
     struct Message: Decodable, Identifiable {
         let id, session, text, createdAt: String
         let host: String?
@@ -58,7 +57,6 @@ struct RadioInfo: Decodable {
     let station: Station
     let settings: Settings?
     let presets: [Preset]
-    let playlists: [Playlist]
     let messages: [Message]
 }
 
@@ -68,13 +66,7 @@ struct LiveInfo: Decodable {
     let title: String?
 }
 
-struct Folder: Decodable, Identifiable {
-    let path, name: String
-    let depth, count: Int
-    var id: String { path }
-}
 
-struct FoldersInfo: Decodable { let folders: [Folder]; let total: Int }
 
 struct ReplayResult: Decodable { let status: String; let ids: [String] }
 
@@ -198,7 +190,6 @@ struct Api {
 
     func radio() async throws -> RadioInfo { try await get("app/radio") }
     func live() async throws -> LiveInfo { try await get("app/live") }
-    func folders() async throws -> FoldersInfo { try await get("app/library/folders") }
 
     func setSource(_ s: Source) async throws { _ = try await request("PUT", "app/station/source", body: s) }
 

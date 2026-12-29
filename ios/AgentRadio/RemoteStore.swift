@@ -11,7 +11,6 @@ final class RemoteStore: NSObject, ObservableObject {
     @Published private(set) var signedIn = false
     @Published private(set) var radio: RadioInfo?
     @Published private(set) var live: LiveInfo?
-    @Published private(set) var folders: FoldersInfo?
     @Published var notice: String?
     @Published private(set) var busy: String?
     @Published private(set) var signingIn = false
@@ -137,7 +136,6 @@ final class RemoteStore: NSObject, ObservableObject {
         signedIn = false
         radio = nil
         live = nil
-        folders = nil
         player?.log.add("signed out")
         guard let ended else { return }
         Task {
@@ -176,11 +174,6 @@ final class RemoteStore: NSObject, ObservableObject {
             player?.loURL = r.station.listenLoUrl.flatMap(StreamLink.parse)
             if let url = StreamLink.parse(r.station.listenUrl), player?.streamURL != url {
                 player?.saveURL(url.absoluteString)
-            }
-            if folders == nil {
-                let f = try? await api.folders()
-                guard ep == epoch else { return }
-                folders = f
             }
             await refreshLive()
         } catch { handle(error, epoch: ep) }

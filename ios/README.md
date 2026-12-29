@@ -49,7 +49,9 @@ The setting «Відтворення» in «Рівні» chooses between «Зв�
 - «Голос без музики» («Рівні»): both ears, left or right. The one ear applies only while no music plays (ours or another app's) and not on the phone's own speaker; with music the voice is in both.
 - Server side: `docs/voice-channel.md`.
 
-Music from the phone («На телефоні» tab in the sources, two-channel mode only; in stream mode the tab shows a hint):
+The sources are the server's stations and the folders of the device; the server's own folders and playlists are not shown.
+
+Music from the device («На пристрої» tab in the sources, two-channel mode only; in stream mode the tab shows a hint):
 
 - «Додати папку» opens the system folder picker (On My iPhone, iCloud Drive, Files); several folders can be added, swipe a row to remove it. Access is kept as security-scoped bookmarks in UserDefaults; each row shows its track count (mp3, m4a, aac, wav, flac, aif, scanned recursively).
 - The «Музика» switch and the volume sliders in «Рівні» belong to the phone in this mode (saved on the device, the station is not touched). There is no separate pause: the lock screen, the headset and unplugged headphones set the same switch.

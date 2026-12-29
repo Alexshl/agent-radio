@@ -248,7 +248,7 @@ private struct NowSection: View {
         case .silence: return tr("source.silence")
         case let .relay(url, name): return name ?? URL(string: url)?.host ?? url
         case let .playlist(dir, _): return dir.isEmpty ? tr("source.library") : (dir as NSString).lastPathComponent
-        case let .userPlaylist(id): return r.playlists.first { $0.id == id }?.name ?? tr("source.playlist")
+        case .userPlaylist: return tr("source.playlist")
         }
     }
 }
@@ -464,12 +464,10 @@ private struct ReplaySection: View {
 // MARK: - Sources
 
 private enum SourceTab: String, CaseIterable, Identifiable {
-    case playlists, folders, stations, phone
+    case stations, phone
     var id: String { rawValue }
     var title: LocalizedStringKey {
         switch self {
-        case .playlists: return "sources.playlists"
-        case .folders: return "sources.folders"
         case .stations: return "sources.stations"
         case .phone: return "sources.phone"
         }
@@ -486,11 +484,7 @@ private struct SourcesSection: View {
         let id, name, meta, icon: String
         let active: Bool
         let source: Source
-        var depth = 0
-        var path: String? = nil
-        var hasChildren = false
     }
-    @State private var expanded: Set<String> = []
 
     var body: some View {
         Section {
@@ -509,46 +503,27 @@ private struct SourcesSection: View {
             }
             ForEach(items) { it in
                 HStack(spacing: 12) {
-                    if it.hasChildren, let path = it.path, store.busy != it.id {
-                        let open = expanded.contains(path)
-                        Button {
-                            withAnimation(.snappy) { if open { expanded.remove(path) } else { expanded.insert(path) } }
-                        } label: {
-                            HStack(spacing: 2) {
-                                Image(systemName: "chevron.right").font(.caption2.weight(.bold))
-                                    .rotationEffect(.degrees(open ? 90 : 0))
-                                Image(systemName: open ? "folder.fill" : "folder")
-                            }
-                            .frame(width: 40, height: 36)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(it.active ? Color.accentColor : Color.secondary)
-                        .accessibilityLabel(Text(LocalizedStringKey(open ? "collapse" : "expand")))
-                    } else {
-                        Group {
-                            if store.busy == it.id { ProgressView() } else { Image(systemName: it.icon) }
-                        }
-                        .frame(width: it.path == nil ? 24 : 40, alignment: it.path == nil ? .center : .trailing)
-                        .foregroundStyle(it.active ? Color.accentColor : Color.secondary)
+                    Group {
+                        if store.busy == it.id { ProgressView() } else { Image(systemName: it.icon) }
                     }
-                Button { if !it.active { library.select(nil); store.setSource(it.source, key: it.id) } } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: it.name).foregroundStyle(.primary).lineLimit(1)
-                            if !it.meta.isEmpty {
-                                Text(verbatim: it.meta).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: 24)
+                    .foregroundStyle(it.active ? Color.accentColor : Color.secondary)
+                    Button { if !it.active { library.select(nil); store.setSource(it.source, key: it.id) } } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: it.name).foregroundStyle(.primary).lineLimit(1)
+                                if !it.meta.isEmpty {
+                                    Text(verbatim: it.meta).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
+                            Spacer()
+                            if it.active { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
                         }
-                        Spacer()
-                        if it.active { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.borderless)
+                    .disabled(store.busy != nil && store.busy != it.id)
                 }
-                .buttonStyle(.borderless)
-                .disabled(store.busy != nil && store.busy != it.id)
-                }
-                .padding(.leading, CGFloat(it.depth) * 20)
             }
         } header: {
             Text("sources.header")
@@ -556,49 +531,14 @@ private struct SourcesSection: View {
         .onReceive(store.$radio) { r in
             guard let r, !tabSet else { return }
             tabSet = true
-            switch r.station.source {
-            case .silence where library.selectedId != nil: tab = .phone
-            case .silence, .userPlaylist: tab = .playlists
-            case let .playlist(d, _):
-                tab = .folders
-                // open the branch that holds the playing folder
-                var p = d
-                while let i = p.lastIndex(of: "/") { p = String(p[..<i]); expanded.insert(p) }
-            case .relay: tab = .stations
-            }
+            if r.station.source == .silence, library.selectedId != nil { tab = .phone }
         }
     }
-
-    private static func tracks(_ n: Int) -> String { tr("tracks.count", n) }
 
     private var rows: [Row] {
         guard let r = store.radio else { return [] }
         let src = r.station.source
         switch tab {
-        case .playlists:
-            return r.playlists.map { p in
-                Row(id: p.id, name: p.name, meta: Self.tracks(p.count), icon: "music.note.list",
-                    active: src == .userPlaylist(id: p.id), source: .userPlaylist(id: p.id))
-            }
-        case .folders:
-            var dir: String?
-            var order = "shuffle"
-            if case let .playlist(d, o) = src { dir = d; order = o ?? "shuffle" }
-            let all = Row(id: "dir:", name: tr("source.library"), meta: Self.tracks(store.folders?.total ?? 0), icon: "music.note",
-                          active: dir == "", source: .playlist(dir: "", order: order))
-            let fs = store.folders?.folders ?? []
-            let parents = Set(fs.compactMap { f in f.path.contains("/") ? String(f.path[..<f.path.lastIndex(of: "/")!]) : nil })
-            // a folder shows only when every folder above it is expanded
-            let visible = fs.filter { f in
-                var p = f.path
-                while let i = p.lastIndex(of: "/") { p = String(p[..<i]); if !expanded.contains(p) { return false } }
-                return true
-            }
-            return [all] + visible.map { f in
-                Row(id: "dir:\(f.path)", name: f.name, meta: Self.tracks(f.count), icon: "folder",
-                    active: dir == f.path, source: .playlist(dir: f.path, order: order),
-                    depth: f.path.split(separator: "/").count - 1, path: f.path, hasChildren: parents.contains(f.path))
-            }
         case .phone:
             return []
         case .stations:
@@ -619,7 +559,7 @@ private struct SourcesSection: View {
 
 // MARK: - Phone folders
 
-/// «На телефоні»: music from folders on this device, two-channel mode only; the server source is set to silence
+/// «На пристрої»: music from folders on this device, two-channel mode only; the server source is set to silence
 private struct PhoneFolders: View {
     @EnvironmentObject private var store: RemoteStore
     @EnvironmentObject private var library: LocalLibrary

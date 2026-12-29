@@ -54,7 +54,7 @@
 "levels.header" = "Levels";
 "levels.voice" = "Voice";
 "levels.music" = "Music";
-"levels.deviceNote" = "Applies to this phone only. Pause on the lock screen or headphones turns “Music” off.";
+"levels.deviceNote" = "Applies to this device only. Pause on the lock screen or headphones turns “Music” off.";
 "levels.pickSource" = "Pick what to play in “Under the voice”";
 "levels.volume" = "Volume: %@";
 "levels.db" = "%+.0f dB";
@@ -76,11 +76,9 @@
 "expand" = "Expand";
 "sources.header" = "Under the voice";
 "sources.empty" = "Nothing here yet";
-"sources.playlists" = "Playlists";
-"sources.folders" = "Folders";
 "sources.stations" = "Stations";
-"sources.phone" = "On this phone";
-"phone.needsTwoChannels" = "Phone music plays in “Two channels” mode only. Turn it on in “Levels”.";
+"sources.phone" = "On this device";
+"phone.needsTwoChannels" = "Music from this device plays in “Two channels” mode only. Turn it on in “Levels”.";
 "phone.remove" = "Remove";
 "phone.add" = "Add folder";
 "phone.shuffle" = "Shuffle";
