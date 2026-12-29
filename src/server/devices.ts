@@ -53,6 +53,8 @@ interface MsgTrack {
 export class DeviceHub {
   private users = new Map<string, Map<string, Device>>()
   private msgs = new Map<string, MsgTrack>()
+  // messages of a backlog that stay playable (voice.ts), until when
+  private kept = new Map<string, number>()
 
   constructor(
     private db: Db,
@@ -180,6 +182,16 @@ export class DeviceHub {
       this.msgs.set(id, t)
     }
     return t
+  }
+
+  keep(id: string, ms: number) {
+    const now = this.now()
+    for (const [k, until] of this.kept) if (until <= now) this.kept.delete(k)
+    this.kept.set(id, now + ms)
+  }
+
+  isKept(id: string): boolean {
+    return (this.kept.get(id) ?? 0) > this.now()
   }
 
   knows(id: string): boolean {

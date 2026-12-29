@@ -8,6 +8,7 @@ import { HOLD_MS, START_TIMEOUT_MS, patchIf } from './delivery'
 import { DEVICE_PRESENT_MS, MAX_VOICE_POLLS_PER_USER } from './devices'
 import { TRACK_URL_TTL_MS } from './lib/signed-url'
 import { newId } from './lib/ids'
+import { KEEP_MS, RECENT_LIMIT, STALE_MS, isStale, silentClip } from './voice'
 import { type T, login, setup, userWithKey } from './test-utils'
 
 beforeEach(() => {
@@ -191,7 +192,7 @@ describe('voice long poll and presence', () => {
     expect(r.status).toBe(200)
     const list = await msgsOf(await waiting)
     expect(list).toHaveLength(1)
-    expect(list[0]).toMatchObject({ text: 'wake up', session: 's', audioUrl: `/api/app/history/${list[0]?.id}/audio` })
+    expect(list[0]).toMatchObject({ text: 'wake up', session: 's', audioUrl: `/api/app/history/${list[0]?.id}/audio/voice` })
     expect(t.engine.push).not.toHaveBeenCalled()
   })
 
@@ -833,5 +834,134 @@ describe('lost responses, late words, engine retry, per-device queue', () => {
     // c is offered to d1 as well (busy) and d2 (free): not busy overall, so the timeout runs
     expect(rowOf(t, c.id)?.attempts).toBe(2)
     expect(rowOf(t, b.id)?.attempts).toBe(1)
+  })
+})
+
+describe('a backlog: only the latest messages sound', () => {
+  it('the rule', () => {
+    const m = { ageMs: STALE_MS + 1, started: false, requested: false, kept: false, newer: RECENT_LIMIT }
+    expect(isStale(m)).toBe(true)
+    expect(isStale({ ...m, ageMs: STALE_MS })).toBe(false)
+    expect(isStale({ ...m, newer: RECENT_LIMIT - 1 })).toBe(false)
+    expect(isStale({ ...m, started: true })).toBe(false)
+    expect(isStale({ ...m, requested: true })).toBe(false)
+    expect(isStale({ ...m, kept: true })).toBe(false)
+  })
+
+  // the device takes every message by its poll and plays nothing (headphones off)
+  async function backlog(n: number, gapMs = 1000) {
+    const w = await world({ listeners: 0 })
+    const got: Msg[] = []
+    let k = 0
+    const add = async () => {
+      await poll(w.t, w.cookie, 'd1')
+      const res = await say(w.t, w.token, `m${++k}`)
+      expect(res.status).toBe(200)
+      got.push(...(await msgsOf(await poll(w.t, w.cookie, 'd1'))).filter((m) => !got.some((g) => g.id === m.id)))
+      advance(gapMs)
+    }
+    for (let i = 0; i < n; i++) await add()
+    return { ...w, got, add }
+  }
+  type W = Awaited<ReturnType<typeof backlog>>
+  // what the app does with one message of its queue; true = it heard the real clip
+  async function play(w: W, m: Msg | undefined) {
+    if (!m) throw new Error('no message')
+    const res = await w.t.req(m.audioUrl, { cookie: w.cookie })
+    expect(res.status).toBe(200)
+    const body = Buffer.from(await res.arrayBuffer())
+    await state(w.t, w.cookie, m.id, 'd1', 'started')
+    await state(w.t, w.cookie, m.id, 'd1', 'played')
+    return body.toString() === 'x'
+  }
+
+  it('45 collected messages: the last 5 sound, in order; the rest is silence and skipped / stale', async () => {
+    const w = await backlog(45, 60_000)
+    expect(w.got).toHaveLength(45)
+    advance(3600_000)
+    const heard: string[] = []
+    for (const m of w.got) if (await play(w, m)) heard.push(m.text)
+    expect(heard).toEqual(['m41', 'm42', 'm43', 'm44', 'm45'])
+    for (const m of w.got.slice(0, 40)) expect(rowOf(w.t, m.id)).toMatchObject({ status: 'skipped', reason: 'stale', startedAt: null })
+    for (const m of w.got.slice(40)) expect(rowOf(w.t, m.id)?.status).toBe('aired')
+  })
+
+  it('a stale message: silent WAV without caching, silence again, reports change nothing, history has the real clip', async () => {
+    const w = await backlog(6)
+    advance(STALE_MS)
+    const first = w.got[0] as Msg
+    for (let i = 0; i < 2; i++) {
+      const res = await w.t.req(first.audioUrl, { cookie: w.cookie })
+      expect(res.headers.get('content-type')).toBe('audio/wav')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(silentClip())
+    }
+    for (const st of ['started', 'failed', 'played']) {
+      expect((await state(w.t, w.cookie, first.id, 'd1', st)).status).toBeLessThan(300)
+      expect(rowOf(w.t, first.id)).toMatchObject({ status: 'skipped', reason: 'stale' })
+    }
+    await tick(w.t)
+    expect(rowOf(w.t, first.id)).toMatchObject({ status: 'skipped', reason: 'stale' })
+    const real = await w.t.req(`/api/app/history/${first.id}/audio`, { cookie: w.cookie })
+    expect(await real.text()).toBe('x')
+  })
+
+  it('a burst of 8 messages in a minute is not cut', async () => {
+    const w = await backlog(8, 7000)
+    for (const m of w.got) {
+      expect(await play(w, m)).toBe(true)
+      advance(10_000)
+    }
+  })
+
+  it('a new message while the last 5 play does not push one of them out', async () => {
+    const w = await backlog(10)
+    advance(3600_000)
+    for (const m of w.got.slice(0, 5)) expect(await play(w, m)).toBe(false)
+    await w.add()
+    for (const m of w.got.slice(5)) expect(await play(w, m)).toBe(true)
+    expect(w.got).toHaveLength(11)
+  })
+
+  it('a long pause in the middle of the last 5: they are a backlog again', async () => {
+    const w = await backlog(6)
+    advance(3600_000)
+    expect(await play(w, w.got[0])).toBe(false)
+    for (let i = 0; i < 5; i++) await w.add()
+    advance(KEEP_MS)
+    expect(await play(w, w.got[1])).toBe(false)
+    expect(await play(w, w.got[6])).toBe(true)
+  })
+
+  it('the poll after a gap does not hand a stale message over', async () => {
+    const w = await backlog(6)
+    const [first, ...rest] = w.got as [Msg, ...Msg[]]
+    w.t.db
+      .update(messages)
+      .set({ status: 'onair', startedAt: null, pushedAt: Date.now() + STALE_MS })
+      .where(eq(messages.userId, w.user.id))
+      .run()
+    advance(STALE_MS)
+    // another device that was present before the push
+    const list = await msgsOf(await poll(w.t, w.cookie, 'd2'))
+    expect(list.map((m) => m.id)).toEqual(rest.map((m) => m.id))
+    expect(rowOf(w.t, first.id)).toMatchObject({ status: 'skipped', reason: 'stale' })
+  })
+
+  it('a replay the person asked for is not cut', async () => {
+    const w = await backlog(6)
+    const first = w.got[0] as Msg
+    w.t.db.update(messages).set({ note: 'replay' }).where(eq(messages.id, first.id)).run()
+    advance(STALE_MS)
+    expect(await play(w, first)).toBe(true)
+  })
+
+  it('a mixed message the engine played keeps its status, the device gets silence', async () => {
+    const w = await backlog(6)
+    const first = w.got[0] as Msg
+    w.t.db.update(messages).set({ route: 'both', status: 'aired', startedAt: Date.now() }).where(eq(messages.id, first.id)).run()
+    advance(STALE_MS)
+    expect(await play(w, first)).toBe(false)
+    expect(rowOf(w.t, first.id)).toMatchObject({ status: 'aired', reason: null })
   })
 })

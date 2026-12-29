@@ -30,6 +30,7 @@ import { candidateKey, confirmReply, routeReply } from '../routing/service'
 import { replayBody, replayMessages } from '../replay'
 import { emitLive, liveBus } from '../live'
 import { airMessage, clipSeconds, notReplay, ROUTING_NOTE, speechOfMessage } from '../say'
+import { silentClip, staleForDevice } from '../voice'
 import { onAirNow } from '../on-air'
 import { skipNext, skipPrevious } from '../skip'
 import { assertOwnUrlAllowed, changeSource } from '../source'
@@ -548,6 +549,14 @@ export function appRoutes(deps: FullDeps) {
 
   r.get('/history/:id/audio', (c) => {
     const m = ownMessage(c.get('user').id, c.req.param('id'))
+    if (!m.clipPath) throw notFound('No audio stored for this message')
+    return serveFile(c, m.clipPath)
+  })
+
+  // the audioUrl of the voice poll: the same clip, or silence for a message of an old backlog (voice.ts)
+  r.get('/history/:id/audio/voice', (c) => {
+    const m = ownMessage(c.get('user').id, c.req.param('id'))
+    if (staleForDevice(deps, m)) return c.body(silentClip(), 200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' })
     if (!m.clipPath) throw notFound('No audio stored for this message')
     return serveFile(c, m.clipPath)
   })

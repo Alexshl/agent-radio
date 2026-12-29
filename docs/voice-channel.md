@@ -15,13 +15,22 @@ What the user's station plays now:
 
 ## `GET /api/app/voice/next?device=<id>&wait=<0..25>`
 
-Long poll. `device` matches `[A-Za-z0-9-]{1,64}`. Answer: `{"messages":[{id,session,text,durationSec,createdAt,audioUrl}]}`, oldest first, empty after `wait` seconds (`durationSec` is null for a spoken message whose length is unknown). `audioUrl` is the path `/api/app/history/<id>/audio` (same session auth).
+Long poll. `device` matches `[A-Za-z0-9-]{1,64}`. Answer: `{"messages":[{id,session,text,durationSec,createdAt,audioUrl}]}`, oldest first, empty after `wait` seconds (`durationSec` is null for a spoken message whose length is unknown). `audioUrl` is the path `/api/app/history/<id>/audio/voice` (same session auth; a path, not a query: the app would encode a `?`).
 
 - An open poll, or one seen within 60 s, means the device is present. An abort of the request frees the poll.
 - At most 10 devices with an open poll per user (429 `too_many_polls`); a new poll of the same device replaces its old one.
 - A device never gets a message handed over before it became present, is offered a message up to 2 times (a new hand-over round or a repeat 30 s later, see below), counted in the server's memory only: an app restart resets the count, so repeats are possible and the client must drop a message whose id it already knows, and never again after it reported `started` or `played`. A message that finished meanwhile (the engine played a mixed one, another device played a device one) is still offered, up to 180 s after the push, to every device that was present at the push and has not reported it. If the response of a poll is lost the device gets the same message once more, at least 30 s after the first offer, when it has reported nothing (inside the 180 s window; also for mixed and finished messages). The client dedupes by message id and REPEATS its last report when it gets an id it already knows.
 
 `DELETE /api/app/voice/device?device=<id>` ends the presence at once; agents still see `listening` for the 180 s grace after it (measured on prod on 2026-12-20: switch-off to `listening: no` in about 3 min).
+
+## Backlog: only the latest messages sound
+
+A device may collect messages for hours without playing them (headphones off). The app fetches a clip right before it plays it, so the server cuts the backlog there: a message is stale when it is older than 3 minutes, never started on a device (for a device-only message: never started at all) and 5 or more newer messages went to devices. Replays and routing announcements are never stale and do not count.
+
+- `GET <audioUrl>` of a stale message answers 200 with 0.05 s of silent WAV (`no-store`), never an error: the app would read the text aloud. `GET /api/app/history/<id>/audio` (history, manual listening) always serves the real clip.
+- The message becomes `skipped` / `stale` and is not offered to any device; later `started` / `played` / `failed` reports do not change that. A mixed message that the engine has queued, started or played keeps its status, the device still gets silence.
+- While a backlog is played, its latest 5 stay playable for 10 minutes (in memory), so a new arrival does not push one of them out.
+- The voice poll applies the same rule and does not hand stale messages over.
 
 ## `POST /api/app/voice/:id/state`
 

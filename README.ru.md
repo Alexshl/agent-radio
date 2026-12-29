@@ -96,7 +96,7 @@ curl -H "Authorization: Bearer $KEY" -F file=@mix.mp3 -F title="Микс 3" -F i
 ### `GET /api/messages/:id`
 
 Где сейчас ваше сообщение: `{"id","status","reason","attempts","createdAt","startedAt","endedAt"}`. `status`: `waiting` (удерживается для переподключающегося слушателя), `queued` (медленный голос ещё синтезирует),
-`on_air_queued` (передано движку, ещё не началось), `playing`, `played` (проиграно до конца), `skipped` или `failed` (`reason`: `nobody_listening`, `expired`, `tts_failed`, `push_failed`, `not_started`, `engine_restarted`).
+`on_air_queued` (передано движку, ещё не началось), `playing`, `played` (проиграно до конца), `skipped` или `failed` (`reason`: `nobody_listening`, `expired`, `tts_failed`, `push_failed`, `not_started`, `engine_restarted`, `stale`).
 `agent-radio say --wait` опрашивает это (до 60 с) и печатает `played` или `not played: <причина>`.
 
 ### `PUT /api/station/source`

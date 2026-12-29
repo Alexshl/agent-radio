@@ -102,7 +102,7 @@ errors: `400 file_required|no_audio`, `413 too_large|too_long`, `415 unsupported
 
 Where one of your messages stands: `{"id","status","reason","attempts","createdAt","startedAt","endedAt"}`. `status`: `waiting` (held for a reconnecting listener), `queued` (a slow voice is still synthesizing),
 `on_air_queued` (handed to the engine, not started), `playing`, `played` (to the end; `startedAt` / `endedAt` in epoch ms), `skipped` or `failed` (`reason`: `nobody_listening`, `expired`, `tts_failed`,
-`push_failed`, `not_started`, `engine_restarted`). The engine confirms when a clip starts and ends; a clip that did not start within 30 s is pushed once more. `agent-radio say --wait` polls this (up to 60 s) and prints
+`push_failed`, `not_started`, `engine_restarted`, `stale`). The engine confirms when a clip starts and ends; a clip that did not start within 30 s is pushed once more. `agent-radio say --wait` polls this (up to 60 s) and prints
 `played` or `not played: <reason>`.
 
 ### `PUT /api/station/source`

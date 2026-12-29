@@ -96,7 +96,7 @@ curl -H "Authorization: Bearer $KEY" -F file=@mix.mp3 -F title="Микс 3" -F i
 ### `GET /api/messages/:id`
 
 Де зараз ваше повідомлення: `{"id","status","reason","attempts","createdAt","startedAt","endedAt"}`. `status`: `waiting` (утримується для слухача, що перепідключається), `queued` (повільний голос ще синтезує),
-`on_air_queued` (передано рушію, ще не почалося), `playing`, `played` (програно до кінця), `skipped` або `failed` (`reason`: `nobody_listening`, `expired`, `tts_failed`, `push_failed`, `not_started`, `engine_restarted`).
+`on_air_queued` (передано рушію, ще не почалося), `playing`, `played` (програно до кінця), `skipped` або `failed` (`reason`: `nobody_listening`, `expired`, `tts_failed`, `push_failed`, `not_started`, `engine_restarted`, `stale`).
 `agent-radio say --wait` опитує це (до 60 с) і друкує `played` або `not played: <причина>`.
 
 ### `PUT /api/station/source`
