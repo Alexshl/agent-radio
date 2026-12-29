@@ -171,11 +171,19 @@ final class TwoChannelTests: XCTestCase {
 
     func testPlaybackModeDefaultAndPersistence() {
         let d = UserDefaults(suiteName: "two-channel-test-\(UUID().uuidString)")!
-        XCTAssertEqual(PlaybackMode.load(d), .stream)
-        PlaybackMode.twoChannels.save(d)
-        XCTAssertEqual(d.string(forKey: "playback-mode"), "twoChannels")
         XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
+        PlaybackMode.stream.save(d)
+        XCTAssertEqual(PlaybackMode.load(d), .stream, "a choice made after the move stays")
         d.set("garbage", forKey: "playback-mode")
+        XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
+    }
+
+    func testSavedStreamModeIsMovedOnce() {
+        let d = UserDefaults(suiteName: "two-channel-test-\(UUID().uuidString)")!
+        d.set("stream", forKey: "playback-mode")
+        XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
+        XCTAssertEqual(d.string(forKey: "playback-mode"), "twoChannels")
+        PlaybackMode.stream.save(d)
         XCTAssertEqual(PlaybackMode.load(d), .stream)
     }
 

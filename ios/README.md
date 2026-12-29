@@ -40,7 +40,7 @@ Keeping it installed:
 
 ## Two-channel mode
 
-The setting «Відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`, the default) and «Два канали»:
+The setting «Відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`; a server without it answers 410) and «Два канали» (the default; a saved stream mode is moved to it once):
 
 - Music plays straight on the device, from `GET /api/app/queue`.
 - Voice comes from the long poll `GET /api/app/voice/next`, and the music is ducked while it speaks.

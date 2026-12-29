@@ -11,8 +11,15 @@ enum PlaybackMode: String, CaseIterable {
 
     static let key = "playback-mode"
 
+    private static let movedKey = "playback-mode-moved-to-two-channels"
+
+    /// Two channels by default: the new server has no /stream (410). A saved .stream is moved once; a later choice stays.
     static func load(_ defaults: UserDefaults = .standard) -> PlaybackMode {
-        defaults.string(forKey: key).flatMap(PlaybackMode.init(rawValue:)) ?? .stream
+        if !defaults.bool(forKey: movedKey) {
+            defaults.set(true, forKey: movedKey)
+            PlaybackMode.twoChannels.save(defaults)
+        }
+        return defaults.string(forKey: key).flatMap(PlaybackMode.init(rawValue:)) ?? .twoChannels
     }
 
     func save(_ defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.key) }
