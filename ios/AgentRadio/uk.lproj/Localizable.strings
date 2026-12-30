@@ -93,3 +93,7 @@
 "voice.enhanced" = "покращений";
 "voice.deviceHint" = "Кожен пристрій читає зведення сам, своїм голосом.";
 "lang.title" = "Мова зведень";
+"site.connect" = "Підключити агента";
+"site.history" = "Історія";
+"site.download" = "Завантажити";
+"site.invites" = "Запросити друга";

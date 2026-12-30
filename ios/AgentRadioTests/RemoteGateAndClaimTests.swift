@@ -160,6 +160,16 @@ final class VoiceMenuTests: XCTestCase {
     }
 }
 
+final class SitePageTests: XCTestCase {
+    func testAddressesAreBuiltFromTheServer() throws {
+        for o in ["https://radio.example", "https://radio.example/"] {
+            let origin = try XCTUnwrap(URL(string: o))
+            XCTAssertEqual(SitePage.allCases.map { $0.url(origin).absoluteString },
+                           ["connect", "history", "download", "invites"].map { "https://radio.example/\($0)" })
+        }
+    }
+}
+
 final class PollQueryTests: XCTestCase {
     func testPollCarriesClaimOne() {
         let q = Api.voiceNextQuery(device: "d", wait: 25)

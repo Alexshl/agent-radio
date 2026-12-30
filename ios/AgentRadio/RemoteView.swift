@@ -23,6 +23,13 @@ struct RemoteView: View {
                 ToolbarItem(placement: .topBarLeading) { if store.signedIn { StatusPill() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if store.signedIn, let origin = store.origin {
+                            Section {
+                                ForEach(SitePage.allCases) { p in
+                                    Button { radio.log.add("ui: site page \(p.rawValue)"); openURL(p.url(origin)) } label: { Label(p.title, systemImage: p.icon) }
+                                }
+                            }
+                        }
                         Button { radio.log.add("ui: log opened"); showLog = true } label: { Label("log.title", systemImage: "list.bullet.rectangle") }
                         #if VOICE_PROBE
                         Button { showProbe = true } label: { Label("Проверка голоса", systemImage: "waveform.badge.mic") }
@@ -52,6 +59,7 @@ struct RemoteView: View {
     }
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.openURL) private var openURL
 
     @ViewBuilder
     private var remote: some View {
@@ -119,6 +127,34 @@ private struct SignInView: View {
         }
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Site pages
+
+/// Pages of the web site that the app has no screen for; the menu opens them in the browser.
+enum SitePage: String, CaseIterable, Identifiable {
+    case connect, history, download, invites
+    var id: String { rawValue }
+
+    func url(_ origin: URL) -> URL { origin.appendingPathComponent(rawValue) }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .connect: return "site.connect"
+        case .history: return "site.history"
+        case .download: return "site.download"
+        case .invites: return "site.invites"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .connect: return "link"
+        case .history: return "clock.arrow.circlepath"
+        case .download: return "arrow.down.circle"
+        case .invites: return "person.badge.plus"
+        }
     }
 }
 

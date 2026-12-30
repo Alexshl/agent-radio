@@ -93,3 +93,7 @@
 "voice.enhanced" = "enhanced";
 "voice.deviceHint" = "Every device reads the summaries by itself, with its own voice.";
 "lang.title" = "Summary language";
+"site.connect" = "Connect an agent";
+"site.history" = "History";
+"site.download" = "Download";
+"site.invites" = "Invite a friend";
