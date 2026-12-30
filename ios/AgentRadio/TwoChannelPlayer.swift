@@ -4,27 +4,6 @@ import CallKit
 import MediaPlayer
 import UIKit
 
-/// "Режим відтворення": the mixed /stream or two channels (music straight from /queue + voice from /voice/next)
-enum PlaybackMode: String, CaseIterable {
-    case stream
-    case twoChannels
-
-    static let key = "playback-mode"
-
-    private static let movedKey = "playback-mode-moved-to-two-channels"
-
-    /// Two channels by default: the new server has no /stream (410). A saved .stream is moved once; a later choice stays.
-    static func load(_ defaults: UserDefaults = .standard) -> PlaybackMode {
-        if !defaults.bool(forKey: movedKey) {
-            defaults.set(true, forKey: movedKey)
-            PlaybackMode.twoChannels.save(defaults)
-        }
-        return defaults.string(forKey: key).flatMap(PlaybackMode.init(rawValue:)) ?? .twoChannels
-    }
-
-    func save(_ defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.key) }
-}
-
 /// Where the voice goes while no music plays.
 enum VoiceEar: String, CaseIterable {
     case both, left, right
@@ -51,20 +30,6 @@ final class TwoChannelPlayer: ObservableObject {
     var summaryLang: () -> String? = { nil }
     /// another device took the two-channel mode over and this one stopped by itself; until the user starts again
     @Published private(set) var takenOver = false
-    /// switching while playing stops one player and starts the other
-    @Published var mode: PlaybackMode {
-        didSet {
-            guard mode != oldValue else { return }
-            mode.save(defaults)
-            log("mode \(mode.rawValue)")
-            ui("mode \(mode.rawValue)")
-            switch mode {
-            case .twoChannels: if radio.wantsPlaying { radio.stop(); start(claim: true) }
-            case .stream: if isActive { stop(); radio.play() }
-            }
-        }
-    }
-
     private static let duckVolume: Float = 0.12
     var cancellablesForApp = Set<AnyCancellable>()
 
@@ -199,7 +164,8 @@ final class TwoChannelPlayer: ObservableObject {
         self.api = api
         self.defaults = defaults
         self.library = library ?? LocalLibrary(defaults: defaults)
-        self.mode = PlaybackMode.load(defaults)
+        // builds with a mode picker saved it; the two channels are the only mode now
+        for k in ["playback-mode", "playback-mode-moved-to-two-channels", "stream-quality"] { defaults.removeObject(forKey: k) }
         musicOn = defaults.object(forKey: Self.musicOnKey) as? Bool ?? true
         musicLevel = defaults.object(forKey: Self.musicLevelKey) as? Double ?? 1
         voiceLevel = defaults.object(forKey: Self.voiceLevelKey) as? Double ?? 1
@@ -225,11 +191,11 @@ final class TwoChannelPlayer: ObservableObject {
     func ui(_ message: String) { radio.log.add("ui: \(message)") }
 
     func toggle() {
-        ui("\(isActive ? "stop" : "play") pressed mode=\(mode.rawValue)")
+        ui("\(isActive ? "stop" : "play") pressed")
         if isActive { stop() } else { start(claim: true) }
     }
 
-    /// `claim`: a person starts the mode (the play button, the mode picker); a rebuild, a resume after a reply or the
+    /// `claim`: a person starts the mode (the play button); a rebuild, a resume after a reply or the
     /// music switch never claim
     func start(rebuilt: Bool = false, claim: Bool = false) {
         guard !isActive else { return }

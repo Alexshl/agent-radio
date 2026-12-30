@@ -219,14 +219,9 @@ struct Api {
         _ = try await request("PATCH", "app/settings", body: B(voice: key))
     }
 
-    func setMusic(_ on: Bool) async throws {
-        struct B: Encodable { let musicOn: Bool }
-        _ = try await request("PATCH", "app/settings", body: B(musicOn: on))
-    }
-
-    func setLevels(music: Double? = nil, voice: Double? = nil) async throws {
-        struct B: Encodable { let musicGainDb: Double?; let voiceGainDb: Double? }
-        _ = try await request("PATCH", "app/settings", body: B(musicGainDb: music, voiceGainDb: voice))
+    func setLang(_ lang: String, voice: String?) async throws {
+        struct B: Encodable { let lang: String; let voice: String? }
+        _ = try await request("PATCH", "app/settings", body: B(lang: lang, voice: voice))
     }
 
     func diag(_ events: [(t: Double, msg: String)]) async throws {

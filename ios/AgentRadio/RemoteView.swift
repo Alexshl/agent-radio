@@ -190,31 +190,25 @@ private struct NowSection: View {
     @EnvironmentObject private var store: RemoteStore
     @EnvironmentObject private var twoChannel: TwoChannelPlayer
 
-    private var twoChannels: Bool { twoChannel.mode == .twoChannels }
-    private var playing: Bool { twoChannels ? twoChannel.isActive : radio.wantsPlaying }
+    private var playing: Bool { twoChannel.isActive }
 
     var body: some View {
         Section {
             HStack(spacing: 16) {
                 Button {
-                    if twoChannels { twoChannel.toggle() } else { radio.log.add("ui: \(radio.wantsPlaying ? "stop" : "play") pressed mode=stream"); radio.toggle() }
+                    twoChannel.toggle()
                     Task { await store.refresh() }
                 } label: {
                     ZStack {
                         Circle().fill(Color.accentColor)
-                        if !twoChannels && radio.wantsPlaying && !radio.isPlaying {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: playing ? "pause.fill" : "play.fill")
-                                .font(.system(size: 26, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .offset(x: playing ? 0 : 2)
-                        }
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .offset(x: playing ? 0 : 2)
                     }
                     .frame(width: 64, height: 64)
                 }
                 .buttonStyle(.plain)
-                .disabled(!twoChannels && radio.streamURL == nil)
                 .accessibilityLabel(Text(LocalizedStringKey(playing ? "stop" : "play")))
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -256,12 +250,8 @@ private struct NowSection: View {
 // MARK: - Levels
 
 private struct LevelsSection: View {
-    @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var store: RemoteStore
     @EnvironmentObject private var twoChannel: TwoChannelPlayer
-    @State private var music: Double = 0
-    @State private var voice: Double = 0
-    @State private var loadedFor: String?
     @State private var installed: [PhoneVoice.Voice] = []
 
     private var voiceMenu: VoiceMenu? {
@@ -270,7 +260,18 @@ private struct LevelsSection: View {
                          installed: installed, chosen: PhoneVoice.chosen(lang: lang))
     }
 
-    /// the server voices, then the voices of this device; only the two channels can play the latter
+    @ViewBuilder
+    private func langRow(_ lang: String) -> some View {
+        if let voices = store.voices?.voices {
+            Picker(selection: Binding(get: { store.pickedLang ?? lang }, set: { store.pickLang($0) })) {
+                ForEach(SummaryLang.offered(server: voices, installed: installed, current: lang), id: \.self) { Text(verbatim: SummaryLang.name($0)).tag($0) }
+            } label: {
+                Label { Text("lang.title") } icon: { Image(systemName: "globe") }
+            }
+        }
+    }
+
+    /// the server voices, then the voices of this device
     private func voiceRow(_ menu: VoiceMenu, lang: String) -> some View {
         let selected = store.pickedVoice ?? menu.selected
         let onDevice = selected.hasPrefix(VoiceMenu.devicePrefix)
@@ -280,7 +281,7 @@ private struct LevelsSection: View {
                 if !menu.server.isEmpty {
                     Section("voice.server") { ForEach(menu.server) { Text(verbatim: $0.name).tag($0.id) } }
                 }
-                if !menu.phone.isEmpty, twoChannel.mode == .twoChannels || onDevice {
+                if !menu.phone.isEmpty {
                     Section("voice.device") {
                         ForEach(menu.phone) { Text(verbatim: $0.enhanced ? "\($0.name) (\(tr("voice.enhanced")))" : $0.name).tag($0.id) }
                     }
@@ -289,7 +290,7 @@ private struct LevelsSection: View {
                 Label { Text("voice.title") } icon: { Image(systemName: "text.bubble") }
             }
             if onDevice {
-                Text(twoChannel.mode == .twoChannels ? "voice.deviceHint" : "voice.streamHint")
+                Text("voice.deviceHint")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -301,49 +302,25 @@ private struct LevelsSection: View {
 
     var body: some View {
         Section {
-            if let menu = voiceMenu, let lang = store.radio?.settings?.lang { voiceRow(menu, lang: lang) }
-            if twoChannel.mode == .twoChannels {
-                deviceLevel("levels.voice", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
-                deviceLevel("levels.music", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
-                            on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.ui("music switch \($0 ? "on" : "off")"); twoChannel.setMusicOn($0, "switch") }))
-                Text("levels.deviceNote")
-                    .font(.caption).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Picker(selection: $twoChannel.voiceEar) {
-                        Text("ear.both").tag(VoiceEar.both)
-                        Text("ear.left").tag(VoiceEar.left)
-                        Text("ear.right").tag(VoiceEar.right)
-                    } label: {
-                        Label { Text("ear.title") } icon: { Image(systemName: "ear") }
-                    }
-                    Text("ear.hint")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                level("levels.voice", icon: "person.wave.2", value: $voice, range: -12...12) { store.setLevels(voice: voice) }
-                level("levels.music", icon: "music.note", value: $music, range: -30...6, on: store.radio?.station.musicOn.map { on in
-                    Binding(get: { store.musicOn ?? on }, set: { store.setMusic($0) })
-                }) { store.setLevels(music: music) }
-                if let on = store.radio?.station.musicOn, store.musicOn ?? on, store.radio?.station.source == .silence {
-                    Text("levels.pickSource")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            if let lang = store.radio?.settings?.lang {
+                langRow(lang)
+                if let menu = voiceMenu { voiceRow(menu, lang: lang) }
             }
-            // the quality applies to /stream only
-            if store.radio?.station.listenLoUrl != nil, twoChannel.mode == .stream {
-                Picker(selection: $radio.quality) {
-                    Text(verbatim: radio.quality == .auto ? (radio.playingLight ? tr("quality.autoLight") : tr("quality.autoMain")) : tr("quality.auto")).tag(RadioPlayer.Quality.auto)
-                    Text(verbatim: "192k").tag(RadioPlayer.Quality.high)
-                    Text(verbatim: "64k").tag(RadioPlayer.Quality.low)
+            deviceLevel("levels.voice", icon: "person.wave.2", value: Binding(get: { twoChannel.voiceLevel }, set: { twoChannel.setVoiceLevel($0) }))
+            deviceLevel("levels.music", icon: "music.note", value: Binding(get: { twoChannel.musicLevel }, set: { twoChannel.setMusicLevel($0) }),
+                        on: Binding(get: { twoChannel.musicOn }, set: { twoChannel.ui("music switch \($0 ? "on" : "off")"); twoChannel.setMusicOn($0, "switch") }))
+            Text("levels.deviceNote")
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Picker(selection: $twoChannel.voiceEar) {
+                    Text("ear.both").tag(VoiceEar.both)
+                    Text("ear.left").tag(VoiceEar.left)
+                    Text("ear.right").tag(VoiceEar.right)
                 } label: {
-                    Label { Text("quality.title") } icon: { Image(systemName: "antenna.radiowaves.left.and.right") }
+                    Label { Text("ear.title") } icon: { Image(systemName: "ear") }
                 }
-            }
-            Picker(selection: $twoChannel.mode) {
-                Text("mode.stream").tag(PlaybackMode.stream)
-                Text("mode.twoChannels").tag(PlaybackMode.twoChannels)
-            } label: {
-                Label { Text("mode.title") } icon: { Image(systemName: "waveform") }
+                Text("ear.hint")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let on = store.radio?.settings?.waitVoiceReply {
                 VStack(alignment: .leading, spacing: 2) {
@@ -360,15 +337,9 @@ private struct LevelsSection: View {
         .task { await loadInstalled() }
         // a voice may have been downloaded in the system settings meanwhile
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in Task { await loadInstalled() } }
-        .onReceive(store.$radio) { r in
-            guard let r, loadedFor != r.station.id else { return }
-            loadedFor = r.station.id
-            music = r.station.musicGainDb
-            voice = r.station.voiceGainDb
-        }
     }
 
-    /// two-channel mode: the volume on this phone, heard while dragging
+    /// the volume on this device, heard while dragging
     private func deviceLevel(_ title: String, icon: String, value: Binding<Double>, on: Binding<Bool>? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             let label = Label { Text(LocalizedStringKey(title)) } icon: { Image(systemName: icon) }
@@ -381,22 +352,6 @@ private struct LevelsSection: View {
         }
     }
 
-    private func level(_ title: String, icon: String, value: Binding<Double>, range: ClosedRange<Double>,
-                       on: Binding<Bool>? = nil, save: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            let label = Label { Text(LocalizedStringKey(title)) } icon: { Image(systemName: icon) }
-            if let on { Toggle(isOn: on) { label } } else { label }
-            Slider(value: value, in: range, step: 1) { editing in
-                if !editing {
-                    radio.log.add("ui: slider \(title) = \(Int(value.wrappedValue)) dB")
-                    save()
-                }
-            }
-                .disabled(on?.wrappedValue == false)
-            Text(verbatim: tr("levels.db", value.wrappedValue))
-                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-        }
-    }
 }
 
 // MARK: - Replay
@@ -615,41 +570,36 @@ private struct PhoneFolders: View {
 
     @ViewBuilder
     private var content: some View {
-        if twoChannel.mode != .twoChannels {
-            Text("phone.needsTwoChannels")
-                .font(.footnote).foregroundStyle(.secondary)
-        } else {
-            ForEach(library.folders) { f in
-                let on = library.selectedId == f.id
-                Button {
-                    guard !on else { return }
-                    radio.log.add("ui: phone folder select id=\(f.id.prefix(8))")
-                    library.select(f.id)
-                    store.setSource(.silence, key: "local:\(f.id)")
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "folder").frame(width: 24).foregroundStyle(on ? Color.accentColor : Color.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: f.name).foregroundStyle(.primary).lineLimit(1)
-                            if let n = library.counts[f.id] {
-                                Text(verbatim: Self.tracks(n)).font(.caption).foregroundStyle(.secondary)
-                            }
+        ForEach(library.folders) { f in
+            let on = library.selectedId == f.id
+            Button {
+                guard !on else { return }
+                radio.log.add("ui: phone folder select id=\(f.id.prefix(8))")
+                library.select(f.id)
+                store.setSource(.silence, key: "local:\(f.id)")
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder").frame(width: 24).foregroundStyle(on ? Color.accentColor : Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: f.name).foregroundStyle(.primary).lineLimit(1)
+                        if let n = library.counts[f.id] {
+                            Text(verbatim: Self.tracks(n)).font(.caption).foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        if on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
                     }
-                    .contentShape(Rectangle())
+                    Spacer()
+                    if on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
                 }
-                .buttonStyle(.borderless)
-                .swipeActions {
-                    Button(role: .destructive) { radio.log.add("ui: phone folder remove id=\(f.id.prefix(8))"); library.remove(f.id) } label: { Label("phone.remove", systemImage: "trash") }
-                }
+                .contentShape(Rectangle())
             }
-            Button { radio.log.add("ui: phone folder add"); picking = true } label: { Label("phone.add", systemImage: "folder.badge.plus") }
-                .buttonStyle(.borderless)
-            Toggle(isOn: $library.shuffle) { Text("phone.shuffle") }
-                .onChange(of: library.shuffle) { _, on in radio.log.add("ui: phone shuffle \(on ? "on" : "off")") }
+            .buttonStyle(.borderless)
+            .swipeActions {
+                Button(role: .destructive) { radio.log.add("ui: phone folder remove id=\(f.id.prefix(8))"); library.remove(f.id) } label: { Label("phone.remove", systemImage: "trash") }
+            }
         }
+        Button { radio.log.add("ui: phone folder add"); picking = true } label: { Label("phone.add", systemImage: "folder.badge.plus") }
+            .buttonStyle(.borderless)
+        Toggle(isOn: $library.shuffle) { Text("phone.shuffle") }
+            .onChange(of: library.shuffle) { _, on in radio.log.add("ui: phone shuffle \(on ? "on" : "off")") }
     }
 
     private static func tracks(_ n: Int) -> String { tr("tracks.count", n) }

@@ -312,6 +312,6 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(tr("tracks.count", 1, bundle: en, locale: loc), "1 track")
         XCTAssertEqual(tr("tracks.count", 2, bundle: en, locale: loc), "2 tracks")
         XCTAssertEqual(tr("live.delay", 7, bundle: en, locale: loc), "● Delay 7 s")
-        XCTAssertEqual(tr("levels.db", 3.0, bundle: en, locale: loc), "+3 dB")
+        XCTAssertEqual(tr("levels.volume", "X"), "Volume: X")
     }
 }

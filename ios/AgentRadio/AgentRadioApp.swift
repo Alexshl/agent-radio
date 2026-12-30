@@ -47,7 +47,7 @@ struct AgentRadioApp: App {
             player.stop(); return true
         }
         vr.resumeRadio = { [weak player, weak two] in
-            if let two, two.mode == .twoChannels { two.start() } else { player?.play() }
+            two?.start()
         }
         _reply = StateObject(wrappedValue: vr)
         // sign-out and an expired session: the voice reply, two-channel mode, playback and the stream link end here

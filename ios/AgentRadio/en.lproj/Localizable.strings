@@ -29,8 +29,6 @@
 "session.expired" = "Session expired, sign in again";
 "notice.switchFailed" = "Couldn't switch";
 "notice.settingFailed" = "Couldn't change the setting";
-"notice.musicFailed" = "Couldn't switch the music";
-"notice.saveFailed" = "Couldn't save";
 "replay.skipped" = "Nobody is listening, no replay needed";
 "replay.waiting" = "Replay queued";
 "replay.onAir" = "Replay on air";
@@ -39,7 +37,7 @@
 "status.offline" = "Offline";
 "status.nobody" = "Nobody";
 "status.onAirCount" = "On air · %lld";
-"live.twoChannels" = "● Two channels";
+"live.twoChannels" = "● Playing";
 "live.notListening" = "Not listening";
 "live.unavailable" = "● Stream unavailable";
 "live.live" = "● Live";
@@ -55,16 +53,7 @@
 "levels.voice" = "Voice";
 "levels.music" = "Music";
 "levels.deviceNote" = "Applies to this device only. Pause on the lock screen or headphones turns “Music” off.";
-"levels.pickSource" = "Pick what to play in “Under the voice”";
 "levels.volume" = "Volume: %@";
-"levels.db" = "%+.0f dB";
-"quality.title" = "Stream quality";
-"quality.auto" = "Auto";
-"quality.autoLight" = "Auto · 64k";
-"quality.autoMain" = "Auto · 192k";
-"mode.title" = "Playback mode";
-"mode.stream" = "Regular stream";
-"mode.twoChannels" = "Two channels";
 "wait.title" = "Wait for a voice reply";
 "wait.hint" = "Before a question the session waits up to 2 minutes for your voice reply";
 "replay.header" = "Replay";
@@ -78,7 +67,6 @@
 "sources.empty" = "Nothing here yet";
 "sources.stations" = "Stations";
 "sources.phone" = "On this device";
-"phone.needsTwoChannels" = "Music from this device plays in “Two channels” mode only. Turn it on in “Levels”.";
 "phone.remove" = "Remove";
 "phone.add" = "Add folder";
 "phone.shuffle" = "Shuffle";
@@ -104,4 +92,4 @@
 "voice.device" = "Voices of this device";
 "voice.enhanced" = "enhanced";
 "voice.deviceHint" = "Every device reads the summaries by itself, with its own voice.";
-"voice.streamHint" = "The voice of the device is heard only in the two-channel mode.";
+"lang.title" = "Summary language";

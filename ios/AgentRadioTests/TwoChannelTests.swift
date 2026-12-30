@@ -169,24 +169,6 @@ final class TwoChannelTests: XCTestCase {
         XCTAssertEqual(PlayerDevice.id(d), a)
     }
 
-    func testPlaybackModeDefaultAndPersistence() {
-        let d = UserDefaults(suiteName: "two-channel-test-\(UUID().uuidString)")!
-        XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
-        PlaybackMode.stream.save(d)
-        XCTAssertEqual(PlaybackMode.load(d), .stream, "a choice made after the move stays")
-        d.set("garbage", forKey: "playback-mode")
-        XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
-    }
-
-    func testSavedStreamModeIsMovedOnce() {
-        let d = UserDefaults(suiteName: "two-channel-test-\(UUID().uuidString)")!
-        d.set("stream", forKey: "playback-mode")
-        XCTAssertEqual(PlaybackMode.load(d), .twoChannels)
-        XCTAssertEqual(d.string(forKey: "playback-mode"), "twoChannels")
-        PlaybackMode.stream.save(d)
-        XCTAssertEqual(PlaybackMode.load(d), .stream)
-    }
-
     @MainActor func testLevelBasesKeepTheLouderAtOne() {
         let flat = TwoChannelPlayer.bases(musicDb: 0, voiceDb: 0)
         XCTAssertEqual(flat.music, 1, accuracy: 0.001); XCTAssertEqual(flat.voice, 1, accuracy: 0.001)

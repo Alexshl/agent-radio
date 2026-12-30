@@ -134,6 +134,15 @@ final class VoiceMenuTests: XCTestCase {
         XCTAssertNil(VoiceMenu(server: [], defaultVoice: nil, voice: nil, lang: "lt", installed: phone, chosen: nil))
     }
 
+    func testOnlyLanguagesSomebodyCanReadAreOffered() {
+        let ru = [VoicesInfo.Voice(key: "a", label: "A", lang: "ru")]
+        XCTAssertEqual(SummaryLang.offered(server: ru, installed: phone, current: "ru"), ["uk", "ru"])
+        XCTAssertEqual(SummaryLang.offered(server: ru, installed: [], current: "lt"), ["ru", "lt"])
+        XCTAssertEqual(SummaryLang.offered(server: server, installed: [], current: "uk").count, 8, "a multi voice reads every language")
+        XCTAssertFalse(SummaryLang.hasServerVoice("uk", in: ru))
+        XCTAssertEqual(["ru", "en", "lv", "de"].map(SummaryLang.name), ["Русский", "English", "Latviešu", "Deutsch"])
+    }
+
     func testVoicesAnswerDecodes() throws {
         let j = #"{"voices":[{"key":"local:silero-uk/mykyta","provider":"local","id":"silero-uk/mykyta","label":"Mykyta","lang":"uk"}],"defaultVoice":null,"settings":{"voice":"device","speechRate":1.1}}"#
         let v = try JSONDecoder().decode(VoicesInfo.self, from: Data(j.utf8))

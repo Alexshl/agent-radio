@@ -29,8 +29,6 @@
 "session.expired" = "Сесія закінчилась, увійдіть знову";
 "notice.switchFailed" = "Не вдалося перемкнути";
 "notice.settingFailed" = "Не вдалося змінити налаштування";
-"notice.musicFailed" = "Не вдалося перемкнути музику";
-"notice.saveFailed" = "Не вдалося зберегти";
 "replay.skipped" = "Ніхто не слухає — повтор не потрібен";
 "replay.waiting" = "Повтор у черзі";
 "replay.onAir" = "Повтор в ефірі";
@@ -39,7 +37,7 @@
 "status.offline" = "Офлайн";
 "status.nobody" = "Нікого";
 "status.onAirCount" = "В ефірі · %lld";
-"live.twoChannels" = "● Два канали";
+"live.twoChannels" = "● Грає";
 "live.notListening" = "Не слухаєте";
 "live.unavailable" = "● Ефір недоступний";
 "live.live" = "● Наживо";
@@ -55,16 +53,7 @@
 "levels.voice" = "Голос";
 "levels.music" = "Музика";
 "levels.deviceNote" = "Діє лише на цьому пристрої. Пауза на екрані блокування чи навушниках перемикає «Музику».";
-"levels.pickSource" = "Оберіть, що грати, у розділі «Під голосом»";
 "levels.volume" = "Гучність: %@";
-"levels.db" = "%+.0f дБ";
-"quality.title" = "Якість потоку";
-"quality.auto" = "Авто";
-"quality.autoLight" = "Авто · 64k";
-"quality.autoMain" = "Авто · 192k";
-"mode.title" = "Відтворення";
-"mode.stream" = "Звичайний потік";
-"mode.twoChannels" = "Два канали";
 "wait.title" = "Чекати голосову відповідь";
 "wait.hint" = "Перед питанням сесія чекає до 2 хвилин твоєї відповіді голосом";
 "replay.header" = "Повтор";
@@ -78,7 +67,6 @@
 "sources.empty" = "Тут поки порожньо";
 "sources.stations" = "Станції";
 "sources.phone" = "На пристрої";
-"phone.needsTwoChannels" = "Музика з пристрою грає лише в режимі «Два канали». Увімкніть його в розділі «Рівні».";
 "phone.remove" = "Прибрати";
 "phone.add" = "Додати папку";
 "phone.shuffle" = "Вперемішку";
@@ -104,4 +92,4 @@
 "voice.device" = "Голоси цього пристрою";
 "voice.enhanced" = "покращений";
 "voice.deviceHint" = "Кожен пристрій читає зведення сам, своїм голосом.";
-"voice.streamHint" = "Голос пристрою чути лише в режимі «Два канали».";
+"lang.title" = "Мова зведень";

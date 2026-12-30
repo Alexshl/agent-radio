@@ -36,24 +36,23 @@ Keeping it installed:
 - «Вийти» (Sign out) also calls `POST /api/auth/logout` (best effort, after the two-channel `DELETE voice/device`), stops playback and two-channel mode, drops a voice reply in progress and removes the stream link from the Keychain. An expired session (401) does the same cleanup without the logout call.
 - Keychain items use `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (no backup or sync to another phone); items of earlier builds are migrated once at launch.
 - Diagnostics (`POST /api/app/diag`) go in batches of at most 7 KB and 100 events; a 413 halves the batch.
-- Stream quality «Авто»: two drops within 60 s go to the 64k stream; after 5 quiet minutes the main stream is opened again (as in the web player, `docs/stream-quality.md`).
 
 ## Two-channel mode
 
-The setting «Відтворення» in «Рівні» chooses between «Звичайний потік» (the mixed `/stream`; a server without it answers 410) and «Два канали» (the default; a saved stream mode is moved to it once):
+The only way the app plays; there is no mode or quality setting (the server has no mixed `/stream` any more):
 
 - Music plays straight on the device, from `GET /api/app/queue`.
 - Voice comes from the long poll `GET /api/app/voice/next`, and the music is ducked while it speaks.
-- `/stream` is not opened in this mode.
 - Server voice clips get +12 dB on the device (`VoiceBoost`: speech EQ, gain, then a look-ahead peak limiter at -1 dBFS) before playback; the «Голос» slider scales on top.
 - «Голос без музики» («Рівні»): both ears, left or right. The one ear applies only while no music plays (ours or another app's) and not on the phone's own speaker; with music the voice is in both.
 - A message without a server clip is read by the phone: `spokenText` (else `text`) with the best installed voice of `settings.lang`; a missing voice is logged.
+- «Мова зведень» sets `settings.lang` for the account (all devices). It offers only languages with a server voice or a voice on the device; a language without a server voice is sent with `voice: "device"`. The language of the app itself is the one of iOS (uk, en).
 - «Хто читає» lists the server voices of `settings.lang` and the voices of the device. A device voice is stored on the device; the server gets `voice: "device"` and makes no clips.
 - Server side: `docs/voice-channel.md`.
 
 The sources are the server's stations and the folders of the device; the server's own folders and playlists are not shown.
 
-Music from the device («На пристрої» tab in the sources, two-channel mode only; in stream mode the tab shows a hint):
+Music from the device («На пристрої» tab in the sources):
 
 - «Додати папку» opens the system folder picker (On My iPhone, iCloud Drive, Files); several folders can be added, swipe a row to remove it. Access is kept as security-scoped bookmarks in UserDefaults; each row shows its track count (mp3, m4a, aac, wav, flac, aif, scanned recursively).
 - The «Музика» switch and the volume sliders in «Рівні» belong to the phone in this mode (saved on the device, the station is not touched). There is no separate pause: the lock screen, the headset and unplugged headphones set the same switch.
@@ -94,7 +93,7 @@ Lines worth knowing: `state:` (one compact line every 30 s while playing, and at
 - `PlaybackWatchdog`: no position progress for 15 s reopens the item, 20 s later rebuilds the mode, then back off 60 / 120 / 300 s.
 - The voice poll is restarted when it is dead or stuck; on foreground a poll older than 40 s is cut and made again. A hanging clip is stopped and retried once, a hung queue goes on, holds that outlived their reason are released. With the music off, the session and the keep-alive loop are verified at once, after 1 s and after 5 s.
 - A "pause" from the headphones is ignored (logged with the reason) while a dictation holds the audio (the headset mic is in use, or the interruption is under 3 s old), for 3 s after the audio came back from an interruption and for 3 s after a route change to or from bluetoothHFP: the headphones send it on their own around a dictation. Real presses outside these windows still toggle the music; play, next and previous are never ignored.
-- One device plays in two-channel mode: when a person starts it (the play button) the app sends POST voice/claim, every voice/next poll carries claim=1, and a device that is told `takenOver` stops by itself (and shows "The radio plays on another device"). A takenOver answer is ignored while the claim is not confirmed; a 404 on claim means an old server. A rebuild or a resume never claims. The normal /stream mode is not restricted.
+- One device plays in two-channel mode: when a person starts it (the play button) the app sends POST voice/claim, every voice/next poll carries claim=1, and a device that is told `takenOver` stops by itself (and shows "The radio plays on another device"). A takenOver answer is ignored while the claim is not confirmed; a 404 on claim means an old server. A rebuild or a resume never claims.
 - The state line also has the buffered seconds ahead, stalls and bitrates of the music item, and the output port with sample rate and IO buffer; item error log entries are logged as code and domain only.
 - The status line next to the play button shows the real state (music, voice only, recovering, paused, on a call, no server, audio problem).
 

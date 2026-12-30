@@ -15,7 +15,6 @@ final class RemoteStore: NSObject, ObservableObject {
     @Published private(set) var busy: String?
     @Published private(set) var signingIn = false
     /// optimistic value of the music switch while the server catches up
-    @Published private(set) var musicOn: Bool?
     @Published private(set) var waitVoice: Bool?
 
     private static let originKey = "server-host"
@@ -33,6 +32,8 @@ final class RemoteStore: NSObject, ObservableObject {
     /// the server voices; nil until loaded, the voice row stays hidden then
     @Published private(set) var voices: VoicesInfo?
     private var voicesLang: String?
+    /// the summary language picked until the server confirms it
+    @Published private(set) var pickedLang: String?
     /// the voice picked in the menu until the server confirms it
     @Published private(set) var pickedVoice: String?
 
@@ -266,22 +267,16 @@ final class RemoteStore: NSObject, ObservableObject {
         }
     }
 
-    func setMusic(_ on: Bool) {
-        guard let api else { return }
-        player?.log.add("ui: station music switch \(on ? "on" : "off")")
-        musicOn = on
+    /// the language of the summaries; one without a server voice is read by the devices (the server refuses it otherwise)
+    func pickLang(_ lang: String) {
+        guard let api, lang != radio?.settings?.lang else { return }
+        player?.log.add("ui: summary language \(lang)")
+        let device = voices.map { !SummaryLang.hasServerVoice(lang, in: $0.voices) } ?? false
+        pickedLang = lang
         Task {
-            do { try await api.setMusic(on) } catch { handle(error); notice = tr("notice.musicFailed") }
+            do { try await api.setLang(lang, voice: device ? VoiceMenu.device : nil) } catch { handle(error); notice = tr("notice.settingFailed") }
             await refresh()
-            musicOn = nil
-        }
-    }
-
-    func setLevels(music: Double? = nil, voice: Double? = nil) {
-        guard let api else { return }
-        player?.log.add("ui: station levels music=\(music.map { String(format: "%.0f", $0) } ?? "-") voice=\(voice.map { String(format: "%.0f", $0) } ?? "-") dB")
-        Task {
-            do { try await api.setLevels(music: music, voice: voice) } catch { handle(error); notice = tr("notice.saveFailed") }
+            if pickedLang == lang { pickedLang = nil }
         }
     }
 

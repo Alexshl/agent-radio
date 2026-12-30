@@ -96,6 +96,26 @@ enum PhoneVoice {
     }
 }
 
+/// The languages of the spoken summaries, in the order of the web page.
+enum SummaryLang {
+    static let codes = ["uk", "ru", "en", "lv", "et", "lt", "de", "sv"]
+
+    static func hasServerVoice(_ lang: String, in voices: [VoicesInfo.Voice]) -> Bool { voices.contains { $0.lang == lang || $0.lang == "multi" } }
+
+    /// only languages somebody can read: a server voice or a voice of this device; the one in use always stays
+    static func offered(server: [VoicesInfo.Voice], installed: [PhoneVoice.Voice], current: String) -> [String] {
+        codes.filter { $0 == current || hasServerVoice($0, in: server) || !PhoneVoice.of(lang: $0, in: installed).isEmpty }
+            + (codes.contains(current) ? [] : [current])
+    }
+
+    /// the language in its own words, with a capital letter
+    static func name(_ code: String) -> String {
+        let own = Locale(identifier: code)
+        guard let n = own.localizedString(forLanguageCode: code), let first = n.first else { return code.uppercased() }
+        return String(first).uppercased(with: own) + n.dropFirst()
+    }
+}
+
 /// The voice row: the server voices of the summary language, then the voices of the device.
 struct VoiceMenu: Equatable {
     static let device = "device"
