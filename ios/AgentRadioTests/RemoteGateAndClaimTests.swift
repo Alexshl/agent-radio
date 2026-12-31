@@ -161,6 +161,27 @@ final class VoiceMenuTests: XCTestCase {
 }
 
 final class SitePageTests: XCTestCase {
+    func testOnlyALinkToTheSameServerIsOpened() throws {
+        let o = try XCTUnwrap(URL(string: "https://radio.example"))
+        XCTAssertNotNil(SitePage.trusted("https://radio.example/api/auth/site?code=x&to=/invites", origin: o))
+        for bad in ["http://radio.example/a", "https://evil.example/a", "https://radio.example.evil.example/a", "https://radio.example:8443/a",
+                    "https://radio.example@evil.example/a", "https://u:p@radio.example/a", "/api/auth/site?code=x", ""] {
+            XCTAssertNil(SitePage.trusted(bad, origin: o), bad)
+        }
+    }
+
+    func testALateOrFailedLinkGivesNil() async throws {
+        let u = try XCTUnwrap(URL(string: "https://radio.example/x"))
+        let ok = await SitePage.withinLimit(1) { u }
+        XCTAssertEqual(ok, u)
+        let failed = await SitePage.withinLimit(1) { throw ApiError.bad }
+        XCTAssertNil(failed)
+        let began = Date()
+        let late = await SitePage.withinLimit(0.1) { try await Task.sleep(nanoseconds: 5_000_000_000); return u }
+        XCTAssertNil(late)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 2)
+    }
+
     func testAddressesAreBuiltFromTheServer() throws {
         for o in ["https://radio.example", "https://radio.example/"] {
             let origin = try XCTUnwrap(URL(string: o))

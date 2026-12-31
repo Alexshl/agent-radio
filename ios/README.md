@@ -34,7 +34,7 @@ Keeping it installed:
 
 - The server address must be `https://` (a bare domain gets `https://`); `http://` is refused, because the session token would travel in clear. An `http` address saved by an older build counts as signed out.
 - «Вийти» (Sign out) also calls `POST /api/auth/logout` (best effort, after the two-channel `DELETE voice/device`), stops playback and two-channel mode, drops a voice reply in progress and removes the stream link from the Keychain. An expired session (401) does the same cleanup without the logout call.
-- The «⋯» menu opens the site pages the app has no screen for (`/connect`, `/history`, `/download`, `/invites`) in the browser.
+- The «⋯» menu opens the site pages the app has no screen for (`/connect`, `/history`, `/download`, `/invites`) in the browser, signed in: `POST /api/auth/site-link` gives a one-time address at the tap. No answer in 3 s, an error or an address of another host opens the plain page.
 - Keychain items use `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (no backup or sync to another phone); items of earlier builds are migrated once at launch.
 - Diagnostics (`POST /api/app/diag`) go in batches of at most 7 KB and 100 events; a 413 halves the batch.
 

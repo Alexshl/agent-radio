@@ -26,7 +26,7 @@ struct RemoteView: View {
                         if store.signedIn, let origin = store.origin {
                             Section {
                                 ForEach(SitePage.allCases) { p in
-                                    Button { radio.log.add("ui: site page \(p.rawValue)"); openURL(p.url(origin)) } label: { Label(p.title, systemImage: p.icon) }
+                                    Button { openSite(p, origin) } label: { Label(p.title, systemImage: p.icon) }
                                 }
                             }
                         }
@@ -60,6 +60,23 @@ struct RemoteView: View {
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.openURL) private var openURL
+    @State private var openingSite = false
+
+    /// the page opens signed in; when the server gives no link in time, the plain address opens
+    private func openSite(_ p: SitePage, _ origin: URL) {
+        guard !openingSite else { return }
+        openingSite = true
+        radio.log.add("ui: site page \(p.rawValue)")
+        let api = store.currentApi
+        Task {
+            defer { openingSite = false }
+            var link: URL?
+            if let api { link = await SitePage.withinLimit { try await api.siteLink(page: p) } }
+            // the address itself holds a one-time code: only the outcome is logged
+            radio.log.add("site page \(p.rawValue): \(link == nil ? "plain address" : "signed-in link")")
+            openURL(link ?? p.url(origin))
+        }
+    }
 
     @ViewBuilder
     private var remote: some View {
@@ -138,6 +155,24 @@ enum SitePage: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     func url(_ origin: URL) -> URL { origin.appendingPathComponent(rawValue) }
+
+    /// the address from the server only when it leads to the same server
+    static func trusted(_ s: String, origin: URL) -> URL? {
+        guard let u = URL(string: s), u.scheme == origin.scheme, u.host != nil, u.host == origin.host, u.port == origin.port,
+              u.user == nil, u.password == nil else { return nil }
+        return u
+    }
+
+    /// `ask` for a signed-in address, for at most `limit` seconds; nil on an error or when it is late
+    static func withinLimit(_ limit: TimeInterval = 3, ask: @escaping @Sendable () async throws -> URL) async -> URL? {
+        await withTaskGroup(of: URL?.self) { g in
+            g.addTask { try? await ask() }
+            g.addTask { try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000)); return nil }
+            let first = await g.next() ?? nil
+            g.cancelAll()
+            return first
+        }
+    }
 
     var title: LocalizedStringKey {
         switch self {

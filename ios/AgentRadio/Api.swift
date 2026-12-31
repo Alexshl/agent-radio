@@ -116,7 +116,8 @@ struct Api {
         return URLSession(configuration: cfg)
     }()
 
-    private func request(_ method: String, _ path: String, body: Encodable? = nil, query: [URLQueryItem] = [], timeout: TimeInterval? = nil) async throws -> Data {
+    private func request(_ method: String, _ path: String, body: Encodable? = nil, query: [URLQueryItem] = [], timeout: TimeInterval? = nil,
+                         bearer: Bool = false) async throws -> Data {
         var url = origin.appendingPathComponent("api").appendingPathComponent(path)
         if !query.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             parts.queryItems = query
@@ -125,8 +126,12 @@ struct Api {
         var req = URLRequest(url: url)
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
-        let cookie = origin.scheme == "https" ? "__Host-ar_session" : "ar_session"
-        req.setValue("\(cookie)=\(token)", forHTTPHeaderField: "Cookie")
+        if bearer {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        } else {
+            let cookie = origin.scheme == "https" ? "__Host-ar_session" : "ar_session"
+            req.setValue("\(cookie)=\(token)", forHTTPHeaderField: "Cookie")
+        }
         // the server's CSRF check accepts its own origin
         req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
         if let body {
@@ -231,6 +236,15 @@ struct Api {
     /// POST /api/auth/logout: ends the session on the server; best effort, the caller ignores errors
     func logout() async throws {
         _ = try await request("POST", "auth/logout")
+    }
+
+    /// A one-time address (it lives a minute) that opens the page signed in: asked for at the tap, never logged.
+    func siteLink(page: SitePage) async throws -> URL {
+        struct B: Encodable { let path: String }
+        struct R: Decodable { let url: String }
+        let data = try await request("POST", "auth/site-link", body: B(path: "/\(page.rawValue)"), timeout: 3, bearer: true)
+        guard let url = SitePage.trusted(try JSONDecoder().decode(R.self, from: data).url, origin: origin) else { throw ApiError.bad }
+        return url
     }
 
     func replay(count: Int) async throws -> ReplayResult {
